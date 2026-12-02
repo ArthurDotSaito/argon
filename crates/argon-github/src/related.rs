@@ -10,6 +10,7 @@ use crate::error::Result;
 use crate::wire::{Connection, WirePr};
 
 pub const RELATED_LIMIT: usize = 20;
+pub(crate) const ALIAS_PREFIX: &str = "r";
 
 const CROSS_REFERENCES_QUERY: &str = concat!(
     include_str!("../queries/cross_references.graphql"),
@@ -60,7 +61,7 @@ struct WireCrossEvent {
     source: Option<WireSource>,
 }
 
-fn refs_query(refs: &[PrRef]) -> (String, Value) {
+fn refs_query(refs: &[&PrRef]) -> (String, Value) {
     let mut variables = Map::new();
     let mut declarations = Vec::new();
     let mut aliases = Vec::new();
@@ -70,7 +71,7 @@ fn refs_query(refs: &[PrRef]) -> (String, Value) {
             "$o{index}: String!, $n{index}: String!, $k{index}: Int!"
         ));
         aliases.push(format!(
-            "  r{index}: repository(owner: $o{index}, name: $n{index}) {{ issueOrPullRequest(number: $k{index}) {{ __typename ...PullRequestFields }} }}"
+            "  {ALIAS_PREFIX}{index}: repository(owner: $o{index}, name: $n{index}) {{ issueOrPullRequest(number: $k{index}) {{ __typename ...PullRequestFields }} }}"
         ));
         variables.insert(format!("o{index}"), json!(owner));
         variables.insert(format!("n{index}"), json!(name));
@@ -86,21 +87,25 @@ fn refs_query(refs: &[PrRef]) -> (String, Value) {
 
 impl GithubClient {
     pub async fn prs_by_ref(&self, refs: &[PrRef]) -> Result<Vec<PullRequest>> {
-        if refs.is_empty() {
+        let valid: Vec<&PrRef> = refs
+            .iter()
+            .filter(|pr_ref| (1..=i32::MAX as u64).contains(&pr_ref.number))
+            .collect();
+        if valid.is_empty() {
             return Ok(Vec::new());
         }
-        if refs.len() > RELATED_LIMIT {
+        if valid.len() > RELATED_LIMIT {
             tracing::info!(
-                total = refs.len(),
-                skipped = refs.len() - RELATED_LIMIT,
+                total = valid.len(),
+                skipped = valid.len() - RELATED_LIMIT,
                 "related references over the limit, ignoring the excess"
             );
         }
-        let refs = &refs[..refs.len().min(RELATED_LIMIT)];
-        let (query, variables) = refs_query(refs);
+        let valid = &valid[..valid.len().min(RELATED_LIMIT)];
+        let (query, variables) = refs_query(valid);
         let RefsData(mut data) = self.graphql("related_prs", &query, variables).await?;
-        Ok((0..refs.len())
-            .filter_map(|index| data.remove(&format!("r{index}")).flatten())
+        Ok((0..valid.len())
+            .filter_map(|index| data.remove(&format!("{ALIAS_PREFIX}{index}")).flatten())
             .filter_map(|repo| repo.issue_or_pull_request?.into_pull_request())
             .map(|wire| into_pull_request(wire, &self.host))
             .collect())
@@ -205,6 +210,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prs_by_ref_skips_numbers_graphql_cannot_represent_before_limiting() {
+        let captured = Arc::new(Mutex::new(String::new()));
+        let sink = captured.clone();
+        let body = format!(
+            r#"{{"data":{{"r0":{{"issueOrPullRequest":{}}},"r1":{{"issueOrPullRequest":{}}}}}}}"#,
+            pr_json("PR_1", 1),
+            pr_json("PR_2", 2)
+        );
+        let port = serve_requests(move |request| {
+            *sink.lock().unwrap() = request.to_string();
+            json_response("200 OK", &body)
+        })
+        .await;
+        let list = vec![
+            PrRef::new("acme/web", 1),
+            PrRef::new("acme/web", 3_000_000_000),
+            PrRef::new("acme/web", 0),
+            PrRef::new("acme/web", 2),
+        ];
+        let prs = client_for(port).prs_by_ref(&list).await.unwrap();
+        assert_eq!(numbers(&prs), vec![1, 2]);
+        let request = captured.lock().unwrap().clone();
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let query = body["query"].as_str().unwrap();
+        assert_eq!(query.matches(": repository(owner:").count(), 2);
+        assert_eq!(body["variables"]["k1"], 2);
+    }
+
+    #[tokio::test]
+    async fn prs_by_ref_ignores_a_number_that_does_not_exist() {
+        let body = r#"{"data":{"r0":{"issueOrPullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["r0","issueOrPullRequest"],"message":"Could not resolve to an issue or pull request"}]}"#;
+        let port = serve_requests(move |_| json_response("200 OK", body)).await;
+        let prs = client_for(port).prs_by_ref(&refs(1)).await.unwrap();
+        assert!(prs.is_empty());
+    }
+
+    #[tokio::test]
     async fn prs_by_ref_without_refs_makes_no_request() {
         let hits = Arc::new(Mutex::new(0usize));
         let counter = hits.clone();
@@ -228,14 +270,25 @@ mod tests {
             source("PR_10", 10),
         ]
         .join(",");
+        let prs = cross_references(&nodes).await;
+        assert_eq!(numbers(&prs), vec![10, 11]);
+    }
+
+    #[tokio::test]
+    async fn cross_referencing_prs_lists_the_most_recent_first() {
+        let nodes = [source("PR_10", 10), source("PR_11", 11)].join(",");
+        let prs = cross_references(&nodes).await;
+        assert_eq!(numbers(&prs), vec![11, 10]);
+    }
+
+    async fn cross_references(nodes: &str) -> Vec<PullRequest> {
         let body = format!(
             r#"{{"data":{{"node":{{"number":5,"repository":{{"nameWithOwner":"acme/web"}},"timelineItems":{{"nodes":[{nodes}]}}}}}}}}"#
         );
         let port = serve_requests(move |_| json_response("200 OK", &body)).await;
-        let prs = client_for(port)
+        client_for(port)
             .cross_referencing_prs(&PrId("PR_SELF".to_string()))
             .await
-            .unwrap();
-        assert_eq!(numbers(&prs), vec![10, 11]);
+            .unwrap()
     }
 }
