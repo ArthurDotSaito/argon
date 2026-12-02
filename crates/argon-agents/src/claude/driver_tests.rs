@@ -171,12 +171,14 @@ fn summary_args_add_one_dir_per_read_root_on_start_and_resume() {
 }
 
 #[test]
-fn review_args_never_add_read_roots() {
-    let roots = [related("rel-abc")];
+fn review_args_add_read_roots_without_the_read_only_tool_ban() {
+    let roots = [related("rel-ctx-abc")];
 
     let args = launch_args(&[], Start::New(ID), "", SessionKind::Review, &roots);
 
-    assert!(!args.contains(&"--add-dir".to_owned()));
+    let add_dir = args.iter().position(|arg| arg == "--add-dir").unwrap();
+    assert_eq!(args[add_dir + 1], roots[0].to_string_lossy());
+    assert!(!args.contains(&"--disallowedTools".to_owned()));
 }
 
 #[test]

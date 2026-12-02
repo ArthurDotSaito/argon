@@ -90,6 +90,9 @@ impl StartDialog {
                     .iter()
                     .map(|file| file.path.clone())
                     .collect(),
+                files: gathered.files.clone(),
+                base_sha: gathered.detail.base_oid.clone(),
+                base_branch: gathered.detail.pr.base.clone(),
             },
             Gathering::Summary(gathering) => LaunchPrompt::Summary {
                 template: Box::new(
@@ -189,7 +192,7 @@ impl StartDialog {
                 self.session_id = fresh_session_id();
             }
         }
-        if self.kind() == SessionKind::Summary
+        if matches!(self.kind(), SessionKind::Summary | SessionKind::Review)
             && matches!(self.phase, Phase::Cancelled | Phase::Failed(_))
         {
             self.rerender(cx);

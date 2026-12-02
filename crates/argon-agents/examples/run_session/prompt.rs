@@ -92,6 +92,8 @@ pub fn render(
         head: detail.pr.head.clone(),
         head_sha: detail.head_oid.clone(),
         diff: unified_diff(files),
+        diff_file: String::new(),
+        before_dir: String::new(),
         files: files.iter().map(|file| file.path.clone()).collect(),
         file_stats: files
             .iter()

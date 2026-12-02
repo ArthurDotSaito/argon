@@ -101,7 +101,13 @@ async fn remove_stale(worktrees: &WorktreeManager, store: &StoreHandle, stale: V
 
 async fn remove_orphans(worktrees: &WorktreeManager, known: Vec<PathBuf>, started: SystemTime) {
     let scanner = worktrees.clone();
-    let Ok(found) = tokio::task::spawn_blocking(move || scanner.scan()).await else {
+    let scanned = tokio::task::spawn_blocking(move || {
+        let mut found = scanner.scan();
+        found.extend(scanner.scan_contexts());
+        found
+    })
+    .await;
+    let Ok(found) = scanned else {
         return;
     };
     for path in orphan_worktrees(&found, &known, started) {

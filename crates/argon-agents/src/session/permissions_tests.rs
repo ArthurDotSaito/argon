@@ -983,9 +983,20 @@ fn a_local_folder_is_read_and_searched_but_never_written_in_read_only_sessions()
 }
 
 #[test]
-fn a_local_folder_releases_nothing_in_a_review() {
+fn a_local_folder_releases_only_reads_in_a_review() {
     let roots = [local_root()];
-    for kind in ["read", "search", "edit", "delete", "move"] {
+    for kind in ["read", "search"] {
+        let req = request(Some(kind), &[in_local("src/lib.rs")], json!({}));
+        let decision = decide(
+            &acp_ask(&req, None),
+            &cwd(),
+            &roots,
+            PermissionMode::AcceptEdits,
+            SessionKind::Review,
+        );
+        assert!(allowed(&decision), "{kind}: {decision:?}");
+    }
+    for kind in ["edit", "delete", "move"] {
         let req = request(Some(kind), &[in_local("src/lib.rs")], json!({}));
         let decision = decide(
             &acp_ask(&req, None),
@@ -1091,10 +1102,21 @@ fn a_glob_ending_in_a_partial_name_does_not_cover_sibling_folders() {
 }
 
 #[test]
-fn read_roots_release_nothing_in_a_review() {
+fn read_roots_release_only_reads_in_a_review() {
     let roots = [related_root()];
     for mode in [PermissionMode::Supervised, PermissionMode::AcceptEdits] {
-        for kind in ["read", "search", "edit", "delete", "move", "execute"] {
+        for kind in ["read", "search"] {
+            let req = request(Some(kind), &[in_related("src/lib.rs")], json!({}));
+            let decision = decide(
+                &acp_ask(&req, None),
+                &cwd(),
+                &roots,
+                mode,
+                SessionKind::Review,
+            );
+            assert!(allowed(&decision), "{mode:?} {kind}: {decision:?}");
+        }
+        for kind in ["edit", "delete", "move", "execute"] {
             let req = request(Some(kind), &[in_related("src/lib.rs")], json!({}));
             let decision = decide(
                 &acp_ask(&req, None),

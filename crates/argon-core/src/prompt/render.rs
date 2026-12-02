@@ -10,7 +10,7 @@ use super::{PromptError, PromptTemplate};
 #[cfg(test)]
 mod tests;
 
-const KNOWN_VARIABLES: [&str; 20] = [
+const KNOWN_VARIABLES: [&str; 22] = [
     "pr",
     "pr.title",
     "pr.number",
@@ -27,6 +27,8 @@ const KNOWN_VARIABLES: [&str; 20] = [
     "head",
     "diff",
     "diff_mode",
+    "diff_file",
+    "before_dir",
     "files",
     "previous_reviews",
     "ci_failures",
@@ -58,6 +60,8 @@ pub struct PromptContext {
     pub head: String,
     pub head_sha: String,
     pub diff: String,
+    pub diff_file: String,
+    pub before_dir: String,
     pub files: Vec<String>,
     pub file_stats: Vec<(String, u32, u32)>,
     pub previous_reviews: String,
@@ -247,6 +251,8 @@ pub fn render_prompt(
         head => ctx.head,
         diff => if inline { ctx.diff.as_str() } else { "" },
         diff_mode => if inline { DIFF_MODE_INLINE } else { DIFF_MODE_WORKTREE },
+        diff_file => ctx.diff_file,
+        before_dir => ctx.before_dir,
         files => Value::from_object(TextList(files)),
         previous_reviews => previous_reviews,
         ci_failures => truncate_with_notice(

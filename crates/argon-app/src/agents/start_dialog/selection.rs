@@ -9,8 +9,8 @@ use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
 use super::{Gathering, Load, Preview, StartDialog};
 use crate::agents::choice::Choice;
 use crate::agents::context::{
-    ContextOptions, SummaryGathering, diff_inline, plan_context, planned_related, preview_context,
-    prompt_context,
+    ContextOptions, ReviewPaths, SummaryGathering, diff_inline, plan_context, planned_related,
+    preview_context, prompt_context,
 };
 use crate::agents::detection::{
     AgentOption, default_agent, default_model, default_template, model_choices,
@@ -316,6 +316,20 @@ impl StartDialog {
         })
     }
 
+    fn review_paths(&self, cx: &Context<Self>) -> ReviewPaths {
+        let (Some(sessions), Ok(session)) = (Self::sessions(cx), &self.session_id) else {
+            return ReviewPaths::pending();
+        };
+        sessions
+            .read(cx)
+            .worktrees()
+            .planned_context_dir(session)
+            .map_or_else(
+                |_| ReviewPaths::pending(),
+                |dir| ReviewPaths::under(&dir, self.subject.repo(), self.subject.number()),
+            )
+    }
+
     pub(super) fn ci_text(&self) -> Option<&str> {
         match &self.ci {
             Some(Load::Ready(text)) => Some(text),
@@ -354,8 +368,10 @@ impl StartDialog {
                     include_ci: self.include_ci,
                 };
                 let max_diff_chars = self.config.review.max_diff_chars;
+                let paths = self.review_paths(cx);
                 cx.background_spawn(async move {
-                    let ctx = prompt_context(&gathered, ci.as_deref(), options, max_diff_chars);
+                    let ctx =
+                        prompt_context(&gathered, ci.as_deref(), options, max_diff_chars, &paths);
                     let inline = diff_inline(&ctx.diff, max_diff_chars);
                     let rendered = render_prompt(&template, &ctx, max_diff_chars)
                         .map_err(|error| render_error(&error));

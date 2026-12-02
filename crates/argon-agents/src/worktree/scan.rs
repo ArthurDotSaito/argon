@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::WorktreeManager;
+use super::layout::is_context_dir_name;
 
 const SLOT_DEPTH: usize = 4;
 
@@ -61,6 +62,24 @@ impl WorktreeManager {
         let mut found = Vec::new();
         walk(&self.worktrees_dir, 0, &mut found);
         found
+    }
+
+    pub fn scan_contexts(&self) -> Vec<FoundWorktree> {
+        let Ok(entries) = std::fs::read_dir(&self.sessions_dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|entry| entry.file_name().to_str().is_some_and(is_context_dir_name))
+            .map(|entry| FoundWorktree {
+                modified: entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH),
+                path: entry.path(),
+            })
+            .collect()
     }
 }
 
@@ -123,6 +142,23 @@ mod tests {
         let mut expected = vec![related, pr];
         expected.sort();
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn scan_contexts_lists_only_context_directories() {
+        let root = std::env::temp_dir().join(format!("argon-scan-ctx-{}", std::process::id()));
+        let manager = WorktreeManager::new(&argon_core::Paths {
+            config_dir: root.join("config"),
+            data_dir: root.clone(),
+        });
+        let sessions = root.join("sessions");
+        std::fs::create_dir_all(sessions.join("rel-ctx-abc")).unwrap();
+        std::fs::create_dir_all(sessions.join("rel-abc")).unwrap();
+        std::fs::write(sessions.join("rel-ctx-file"), "x").unwrap();
+        let found = manager.scan_contexts();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, sessions.join("rel-ctx-abc"));
     }
 
     #[test]

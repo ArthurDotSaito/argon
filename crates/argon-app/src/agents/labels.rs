@@ -52,6 +52,7 @@ pub const PLAN_DRAFT_ONLY: &str = "O plano fica em rascunho";
 pub const PLAN_DRAFT_ONLY_HINT: &str = "Nada é publicado na issue sem o seu clique";
 pub const PLAN_BASE_PENDING: &str = "branch padrão";
 pub const PLAN_SHA_PENDING: &str = "definido ao iniciar";
+pub const REVIEW_PATH_PENDING: &str = "definido ao iniciar";
 pub const PROMPT_PREVIEW: &str = "prompt";
 pub const COMMAND_PREVIEW: &str = "comando";
 pub const CWD: &str = "cwd";

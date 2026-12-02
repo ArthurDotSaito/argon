@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::{Load, TemplatesSection};
-use crate::agents::{Choice, ContextOptions, Gathered, gather, prompt_context};
+use crate::agents::{Choice, ContextOptions, Gathered, ReviewPaths, gather, prompt_context};
 use crate::settings::labels;
 use crate::settings::recent_prs;
 use crate::settings::ui::{card, note, services};
@@ -85,6 +85,8 @@ pub fn sample_context() -> PromptContext {
         head: "feat/pagination".into(),
         head_sha: "9b1d7a3c5e2f4086a1b3c4d5e6f708192a3b4c5d".into(),
         diff: "diff --git a/src/appointments.ts b/src/appointments.ts\n--- a/src/appointments.ts\n+++ b/src/appointments.ts\n@@ -10,3 +10,5 @@\n-  return db.all();\n+  const page = await db.page(cursor, limit);\n+  return page;\n".into(),
+        diff_file: ReviewPaths::pending().diff_file,
+        before_dir: ReviewPaths::pending().before_dir,
         files: vec!["src/appointments.ts".into(), "src/db.ts".into()],
         file_stats: vec![
             ("src/appointments.ts".into(), 2, 1),
@@ -283,6 +285,7 @@ impl TemplatesSection {
                     None,
                     options,
                     max_diff_chars,
+                    &ReviewPaths::pending(),
                 )))
             }
             Some(Load::Failed(error)) => Err(error.clone()),

@@ -23,6 +23,8 @@ fn context() -> PromptContext {
         head: "fix/login".into(),
         head_sha: "9b1d7a3c5e2f4086".into(),
         diff: "+a\n-b\n".into(),
+        diff_file: String::new(),
+        before_dir: String::new(),
         files: vec!["src/a.rs".into(), "src/b.rs".into()],
         file_stats: Vec::new(),
         previous_reviews: "alguém pediu testes".into(),
@@ -65,6 +67,17 @@ fn renders_every_variable() {
         rendered,
         "Fix login|42|https://github.com/acme/api/pull/42|Corrige o login|acme/api|main|fix/login|+a\n-b\n|src/a.rs\nsrc/b.rs|alguém pediu testes|build falhou"
     );
+}
+
+#[test]
+fn exposes_the_diff_file_and_the_before_dir() {
+    let mut ctx = context();
+    ctx.diff_file = "/ctx/acme__api__42.diff".into();
+    ctx.before_dir = "/ctx/antes/acme__api".into();
+
+    let rendered = render("{{diff_file}}|{{before_dir}}", &ctx, 0);
+
+    assert_eq!(rendered, "/ctx/acme__api__42.diff|/ctx/antes/acme__api");
 }
 
 #[test]

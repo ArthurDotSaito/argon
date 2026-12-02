@@ -54,6 +54,8 @@ fn context() -> PromptContext {
         head: "fix/login".into(),
         head_sha: "9b1d7a3c5e2f4086".into(),
         diff: "+a\n-b\n".into(),
+        diff_file: String::new(),
+        before_dir: String::new(),
         files: vec!["src/a.rs".into()],
         file_stats: Vec::new(),
         previous_reviews: String::new(),

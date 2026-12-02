@@ -1,3 +1,4 @@
+mod base_files;
 mod checkout;
 mod error;
 mod invocation;
@@ -17,8 +18,9 @@ pub use error::{Result, WorktreeError};
 use invocation::{FETCH_TIMEOUT, Invocation, WORKTREE_TIMEOUT};
 pub(crate) use layout::is_related_dir_name;
 use layout::{
-    DEFAULT_REF, RepoRef, WorktreeKind, mirror_dir, mirror_from_gitfile, pr_ref, session_prefix,
-    validate_host, worktree_dir_name, worktree_parent,
+    DEFAULT_REF, RepoRef, WorktreeKind, context_dir_name, is_commit_sha, is_direct_context_child,
+    is_fetchable_branch, mirror_dir, mirror_from_gitfile, pr_ref, session_prefix, validate_host,
+    worktree_dir_name, worktree_parent,
 };
 pub use scan::{FoundWorktree, orphan_worktrees};
 
@@ -31,10 +33,19 @@ pub struct PreparedWorktree {
     pub branch: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct BaseRef<'a> {
+    pub repo: &'a str,
+    pub number: u64,
+    pub sha: &'a str,
+    pub branch: &'a str,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorktreeManager {
     repos_dir: PathBuf,
     worktrees_dir: PathBuf,
+    sessions_dir: PathBuf,
     locks: Arc<Mutex<HashMap<String, RepoLock>>>,
 }
 
@@ -43,6 +54,7 @@ impl WorktreeManager {
         Self {
             repos_dir: paths.repos_dir(),
             worktrees_dir: paths.worktrees_dir(),
+            sessions_dir: paths.sessions_dir(),
             locks: Arc::default(),
         }
     }
@@ -189,6 +201,38 @@ impl WorktreeManager {
             .join(worktree_dir_name(kind, number, &prefix, None)))
     }
 
+    pub fn planned_context_dir(&self, session: &str) -> Result<PathBuf> {
+        let prefix = session_prefix(session)?;
+        Ok(self.sessions_dir.join(context_dir_name(&prefix)))
+    }
+
+    pub async fn write_base_files(
+        &self,
+        host: &str,
+        base: &BaseRef<'_>,
+        paths: &[String],
+        out_dir: &Path,
+    ) -> Result<Vec<String>> {
+        let host = validate_host(host)?;
+        let repo = RepoRef::parse(base.repo)?;
+        let (number, base_sha) = (base.number, base.sha);
+        if !is_commit_sha(base_sha) || !is_fetchable_branch(base.branch) {
+            return Err(WorktreeError::InvalidRepo(format!(
+                "{}@{base_sha}",
+                base.branch
+            )));
+        }
+        let repos_root = canonical_root(&self.repos_dir).await?;
+        let mirror = mirror_dir(&repos_root, host, &repo);
+
+        let lock = self.lock_for(&mirror);
+        let _guard = lock.lock().await;
+
+        mirror::ensure(host, &repo, &mirror).await?;
+        ensure_commit(&mirror, host, base_sha, base.branch).await?;
+        base_files::write(&mirror, host, number, base_sha, paths, out_dir).await
+    }
+
     pub async fn discard(&self, path: &Path) -> Result<()> {
         match self.remove(path).await {
             Err(WorktreeError::InvalidWorktree(_)) => {
@@ -202,6 +246,14 @@ impl WorktreeManager {
 
     pub async fn remove(&self, path: &Path) -> Result<()> {
         if !tokio::fs::try_exists(path).await? {
+            return Ok(());
+        }
+        if let (Ok(root), Ok(context)) = (
+            dunce::canonicalize(&self.sessions_dir),
+            dunce::canonicalize(path),
+        ) && is_direct_context_child(&root, &context)
+        {
+            tokio::fs::remove_dir_all(&context).await?;
             return Ok(());
         }
         let worktree = canonical_within(&self.worktrees_dir, path)?;
@@ -277,6 +329,28 @@ fn default_fetch_args(branch: &str) -> [String; 4] {
         "origin".to_owned(),
         format!("+refs/heads/{branch}:{DEFAULT_REF}"),
     ]
+}
+
+async fn ensure_commit(mirror: &Path, host: &str, sha: &str, branch: &str) -> Result<()> {
+    let present = Invocation::git(mirror)
+        .no_lazy_fetch()
+        .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
+        .run(WORKTREE_TIMEOUT)
+        .await
+        .is_ok();
+    if present {
+        return Ok(());
+    }
+    Invocation::git_authenticated(mirror, host)
+        .args([
+            "fetch",
+            "--no-prune",
+            "origin",
+            &format!("+refs/heads/{branch}"),
+        ])
+        .run(FETCH_TIMEOUT)
+        .await
+        .map(drop)
 }
 
 async fn canonical_root(root: &Path) -> Result<PathBuf> {
@@ -392,6 +466,39 @@ mod tests {
             .planned_path("github.com", "nuria-tech/nuria-auth", 1, session)
             .unwrap();
         assert_eq!(path.parent(), pr.parent());
+    }
+
+    #[test]
+    fn planned_context_dir_is_a_related_looking_folder_beside_the_sessions() {
+        let manager = manager();
+        let path = manager.planned_context_dir("0190a3b27c117e2f9a10").unwrap();
+        assert_eq!(path, Path::new("data/sessions/rel-ctx-0190a3b27c11"));
+        assert!(manager.planned_context_dir("../x").is_err());
+    }
+
+    #[tokio::test]
+    async fn removing_a_context_dir_deletes_it_and_nothing_else_under_sessions() {
+        let dir = std::env::temp_dir().join(format!("argon-context-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manager = WorktreeManager::new(&Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+        });
+        let context = manager.planned_context_dir("abc123").unwrap();
+        let other = dir.join("data").join("sessions").join("keep-me");
+        for folder in [&context, &other] {
+            std::fs::create_dir_all(folder.join("antes")).unwrap();
+        }
+
+        manager.remove(&context).await.unwrap();
+        let other_result = manager.remove(&other).await;
+        manager.remove(&context).await.unwrap();
+
+        let context_gone = !context.exists();
+        let other_kept = other.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(context_gone);
+        assert!(other_result.is_err() && other_kept);
     }
 
     #[test]

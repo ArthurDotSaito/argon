@@ -3,17 +3,21 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use argon_agents::{
-    AgentSessionHandle, AgentSpec, PreparedWorktree, SessionContext, WorktreeError,
+    AgentSessionHandle, AgentSpec, BaseRef, PreparedWorktree, SessionContext, WorktreeError,
     WorktreeManager, start_session,
 };
 use argon_core::{
     PermissionMode, PlanContext, PrKey, PromptTemplate, RelatedEntry, RelatedRepo, RenderedPrompt,
     SessionKind, SummaryContext, render_plan_prompt, render_summary_prompt,
 };
+use argon_github::PrFile;
 use futures::channel::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
-use super::context::{local_folders, merge_related, related_repos};
+use super::context::{
+    base_file_paths, before_dir_path, files_without_before, local_folders, merge_related,
+    related_repos, write_diff_file,
+};
 use super::labels;
 use super::sink::SessionStore;
 
@@ -33,6 +37,9 @@ pub enum LaunchPrompt {
     Review {
         prompt: RenderedPrompt,
         allowed_files: Vec<String>,
+        files: Vec<PrFile>,
+        base_sha: Option<String>,
+        base_branch: String,
     },
     Plan {
         template: Box<PromptTemplate>,
@@ -83,11 +90,17 @@ impl LaunchRequest {
 
     fn planned_paths(&self) -> Result<Vec<PathBuf>, WorktreeError> {
         let mut paths = vec![self.planned_path()?];
-        if let LaunchPrompt::Summary { related, .. } = &self.prompt {
-            paths.extend(plannable_paths(&related_repos(related), |repo| {
-                self.worktrees
-                    .planned_related_path(&self.pr.host, repo, &self.session_id)
-            }));
+        match &self.prompt {
+            LaunchPrompt::Summary { related, .. } => {
+                paths.extend(plannable_paths(&related_repos(related), |repo| {
+                    self.worktrees
+                        .planned_related_path(&self.pr.host, repo, &self.session_id)
+                }));
+            }
+            LaunchPrompt::Review { .. } => {
+                paths.push(self.worktrees.planned_context_dir(&self.session_id)?);
+            }
+            LaunchPrompt::Plan { .. } => {}
         }
         Ok(paths)
     }
@@ -206,6 +219,70 @@ async fn prepare_related(
     checkout
 }
 
+struct ReviewSource<'a> {
+    files: &'a [PrFile],
+    base_sha: Option<&'a str>,
+    base_branch: &'a str,
+}
+
+async fn prepare_review_context(
+    request: &LaunchRequest,
+    source: ReviewSource<'_>,
+) -> Result<PathBuf, String> {
+    let worktrees = &request.worktrees;
+    let context_dir = worktrees
+        .planned_context_dir(&request.session_id)
+        .map_err(|error| error.to_string())?;
+    let unreadable = match source.base_sha {
+        None => None,
+        Some(base_sha) => {
+            let before_dir = before_dir_path(&context_dir, &request.repo);
+            let written = worktrees
+                .write_base_files(
+                    &request.pr.host,
+                    &BaseRef {
+                        repo: &request.repo,
+                        number: request.number,
+                        sha: base_sha,
+                        branch: source.base_branch,
+                    },
+                    &base_file_paths(source.files),
+                    &before_dir,
+                )
+                .await;
+            match written {
+                Ok(unreadable) => {
+                    if !unreadable.is_empty() {
+                        tracing::warn!(
+                            files = unreadable.len(),
+                            "some files could not be read at the base commit"
+                        );
+                    }
+                    Some(unreadable)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "failed to write the previous file versions");
+                    None
+                }
+            }
+        }
+    };
+    let without_before = files_without_before(source.files, unreadable.as_deref());
+    let (dir, repo, number, files) = (
+        context_dir.clone(),
+        request.repo.clone(),
+        request.number,
+        source.files.to_vec(),
+    );
+    tokio::task::spawn_blocking(move || {
+        write_diff_file(&dir, &repo, number, &files, &without_before)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())?;
+    Ok(context_dir)
+}
+
 pub fn summary_prompt(
     template: &PromptTemplate,
     context: &SummaryContext,
@@ -244,14 +321,32 @@ async fn checkout(request: &LaunchRequest) -> Result<Checkout, String> {
         &request.session_id,
     );
     match &request.prompt {
-        LaunchPrompt::Review { prompt, .. } => {
+        LaunchPrompt::Review {
+            prompt,
+            files,
+            base_sha,
+            base_branch,
+            ..
+        } => {
             let path = worktrees
                 .prepare(host, repo, number, session)
                 .await
                 .map_err(|error| error.to_string())?;
+            let source = ReviewSource {
+                files,
+                base_sha: base_sha.as_deref(),
+                base_branch,
+            };
+            let context_dir = match prepare_review_context(request, source).await {
+                Ok(context_dir) => context_dir,
+                Err(error) => {
+                    discard_worktree(worktrees, &path).await;
+                    return Err(error);
+                }
+            };
             Ok(Checkout {
                 path,
-                related: Vec::new(),
+                related: vec![context_dir],
                 local: Vec::new(),
                 base_sha: None,
                 prompt: prompt.clone(),

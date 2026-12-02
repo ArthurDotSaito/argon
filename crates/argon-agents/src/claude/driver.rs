@@ -93,9 +93,9 @@ fn launch_args(
             DISALLOWED_TOOLS_FLAG.to_owned(),
             READ_ONLY_DISALLOWED_TOOLS.to_owned(),
         ]);
-        for root in read_roots {
-            args.extend([ADD_DIR_FLAG.to_owned(), root.to_string_lossy().into_owned()]);
-        }
+    }
+    for root in read_roots {
+        args.extend([ADD_DIR_FLAG.to_owned(), root.to_string_lossy().into_owned()]);
     }
     let (flag, id) = match start {
         Start::New(id) => (SESSION_ID_FLAG, id),

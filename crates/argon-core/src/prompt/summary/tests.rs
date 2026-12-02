@@ -364,6 +364,8 @@ fn summary_variables_do_not_render_in_a_review_template() {
         head: "h".into(),
         head_sha: "s".into(),
         diff: String::new(),
+        diff_file: String::new(),
+        before_dir: String::new(),
         files: Vec::new(),
         file_stats: Vec::new(),
         previous_reviews: String::new(),

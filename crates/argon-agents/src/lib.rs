@@ -24,5 +24,5 @@ pub use session::{
 };
 pub use usage::{AccountUsage, UsageSeverity, UsageWindow, account_usage};
 pub use worktree::{
-    FoundWorktree, PreparedWorktree, WorktreeError, WorktreeManager, orphan_worktrees,
+    BaseRef, FoundWorktree, PreparedWorktree, WorktreeError, WorktreeManager, orphan_worktrees,
 };

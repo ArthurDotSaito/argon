@@ -430,7 +430,7 @@ pub fn decide(
     kind: SessionKind,
 ) -> PermissionDecision {
     let (mode, read_roots) = if !kind.is_read_only() {
-        (mode, &[][..])
+        (mode, read_roots)
     } else if FULL_ACCESS_READ_ONLY_KINDS.contains(&ask.kind.as_str()) {
         (kind.pinned_mode(mode), read_roots)
     } else {
