@@ -158,6 +158,12 @@ impl Workspace {
         self.open_item(CenterItem::Agents, false, window, cx);
     }
 
+    pub fn is_session_open(&self, session_id: &str, cx: &App) -> bool {
+        self.center_panels(cx).iter().any(|panel| {
+            matches!(panel.read(cx).item(), CenterItem::AgentSession(id) if id == session_id)
+        })
+    }
+
     pub fn open_session(
         &mut self,
         session_id: String,

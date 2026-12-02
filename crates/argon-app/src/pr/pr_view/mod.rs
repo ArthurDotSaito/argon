@@ -5,6 +5,7 @@ mod loading;
 mod merge;
 mod summary;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use argon_core::{PanelState, PrKey, PullRequest, Reason, RepoKey, Side};
@@ -25,6 +26,8 @@ use super::conversation::{Conversation, ConversationEvent};
 use super::header::{HeaderProps, header};
 use super::labels;
 use super::properties;
+use super::session_chips::session_chips;
+use crate::agents::SessionCatalog;
 use crate::config_watch::{self, ConfigChanged};
 use crate::inbox::InboxModel;
 use crate::keymap::PR_VIEW_CONTEXT;
@@ -32,6 +35,7 @@ use crate::review::{
     DraftsBus, DraftsChanged, ProjectsChanged, ReviewScope, ReviewTab, ReviewTabEvent,
 };
 use crate::services::{AppServices, Services};
+use crate::workspace::Workspace;
 
 pub use body::{
     failure_banner, failure_panel, fallback_header, retry_button, skeleton, tab_button,
@@ -137,7 +141,7 @@ impl PrView {
         let actions = cx.new(|cx| ActionsTab::new(window, cx));
         let review = cx.new(|cx| ReviewTab::new(window, cx));
         let drafts = DraftsBus::global(cx);
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(
                 &conversation,
                 window,
@@ -207,6 +211,12 @@ impl PrView {
                 },
             ),
         ];
+        if let Some(catalog) = SessionCatalog::global(cx) {
+            subscriptions.push(cx.observe(&catalog, |_, _, cx| cx.notify()));
+        }
+        if let Some(workspace) = Workspace::global(cx).and_then(|weak| weak.upgrade()) {
+            subscriptions.push(cx.observe(&workspace, |_, _, cx| cx.notify()));
+        }
         let panel = config_watch::current(cx).appearance.pr_panel;
         let store_pr = inbox.read(cx).pr(&key).cloned().map(Rc::new);
         let seen_updated_at = store_pr.as_ref().map(|pr| pr.updated_at);
@@ -388,7 +398,21 @@ impl Render for PrView {
                 let show_review = self.tab != PrTab::Review;
                 let actions = properties::action_buttons(&props, show_review, cx);
                 let panel = show_panel.then(|| properties::panel(&props, reason.as_ref(), cx));
-                (header(&props, actions, cx), panel)
+                let cards = SessionCatalog::global(cx)
+                    .map(|catalog| catalog.read(cx).open_for_pr(&self.key, now, cx))
+                    .unwrap_or_default();
+                let open: HashSet<String> = Workspace::global(cx)
+                    .and_then(|workspace| workspace.upgrade())
+                    .map(|workspace| {
+                        cards
+                            .iter()
+                            .filter(|card| workspace.read(cx).is_session_open(&card.id, cx))
+                            .map(|card| card.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let chips = session_chips(&cards, &|id| open.contains(id), Vec::new(), cx);
+                (header(&props, actions, chips, cx), panel)
             }
             None => (body::pr_fallback_header(cx), None),
         };

@@ -182,7 +182,6 @@ impl SessionCatalog {
         cards
     }
 
-    #[expect(dead_code, reason = "consumed by the PR screen session chips")]
     pub fn open_for_pr(&self, pr: &PrKey, now: DateTime<Utc>, cx: &App) -> Vec<SessionCard> {
         let mut cards = Vec::new();
         let mut live = HashSet::new();

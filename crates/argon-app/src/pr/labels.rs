@@ -1,5 +1,28 @@
-use argon_core::{IssueRef, PrState, ReviewState};
+use argon_core::{IssueRef, PrState, ReviewState, SessionKind};
 use argon_github::MergeMethod;
+
+use crate::agents::CardStatus;
+
+pub const SESSIONS: &str = "Sessões";
+pub const OPEN_SESSION_BESIDE: &str = "Abrir ao lado";
+
+pub fn session_kind(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Review => "Review",
+        SessionKind::Summary => "Summary",
+        SessionKind::Plan => "Plan",
+    }
+}
+
+pub fn session_status(status: CardStatus) -> &'static str {
+    match status {
+        CardStatus::Running => "rodando",
+        CardStatus::Awaiting => "aguardando você",
+        CardStatus::Completed => "concluída",
+        CardStatus::Failed => "falhou",
+        CardStatus::Archived => "arquivada",
+    }
+}
 
 pub const OPEN_ON_GITHUB: &str = "Abrir no GitHub";
 pub const OPEN_ISSUE: &str = "Abrir a issue";

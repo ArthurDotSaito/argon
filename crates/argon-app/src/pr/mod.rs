@@ -11,6 +11,7 @@ mod pr_view;
 mod properties;
 mod readiness;
 mod readiness_card;
+mod session_chips;
 mod timeline_item;
 
 pub(crate) use comment_check::{SentComment, may_have_landed};
