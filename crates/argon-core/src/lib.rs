@@ -9,6 +9,7 @@ mod mention;
 mod model;
 mod paths;
 mod plan_output;
+mod pr_refs;
 mod prompt;
 mod reason;
 mod redact;
@@ -39,6 +40,7 @@ pub use model::{
 };
 pub use paths::Paths;
 pub use plan_output::parse_plan;
+pub use pr_refs::{PrRef, body_pr_refs};
 pub use prompt::{
     InvalidTemplate, PROFILE_END, PROFILE_SLOT, PlanComment, PlanContext, ProfileParts,
     PromptContext, PromptError, PromptTemplate, RelatedRepo, RenderedPrompt, SummaryContext,
