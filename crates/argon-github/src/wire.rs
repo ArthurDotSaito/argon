@@ -60,6 +60,9 @@ impl GraphQlError {
             [Value::String(root), Value::String(_), ..] if root == "node" => {
                 Some(describe_path(self.path.as_deref()?))
             }
+            [Value::String(alias), ..] if is_related_alias(alias) => {
+                Some(describe_path(self.path.as_deref()?))
+            }
             _ => None,
         }
     }
@@ -117,6 +120,12 @@ impl<T> Envelope<T> {
             partial_paths,
         })
     }
+}
+
+fn is_related_alias(name: &str) -> bool {
+    name.strip_prefix('r').is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 fn describe_path(path: &[Value]) -> String {
