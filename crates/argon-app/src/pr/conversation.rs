@@ -21,6 +21,7 @@ use super::activity::{ActivityFilter, ActivityOrder};
 use super::activity_view::link;
 use super::comment_check::{SentComment, may_have_landed};
 use super::labels;
+use super::related::RelatedPrs;
 use super::timeline_item::{MarkdownBlock, strip_html_comments};
 use crate::services::AppServices;
 use crate::ui;
@@ -233,6 +234,8 @@ pub struct Conversation {
     pub(super) error_line: Option<SharedString>,
     pub(super) viewer: Option<String>,
     pub(super) composer: Entity<Composer>,
+    #[expect(dead_code, reason = "rendered in the related section")]
+    related: Entity<RelatedPrs>,
     scroll: ScrollHandle,
     _composer_events: Subscription,
 }
@@ -243,6 +246,7 @@ impl Conversation {
     pub fn new(
         key: PrKey,
         viewer: Option<String>,
+        related: Entity<RelatedPrs>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -269,6 +273,7 @@ impl Conversation {
             error_line: None,
             viewer,
             composer,
+            related,
             scroll: ScrollHandle::new(),
             _composer_events: composer_events,
         }

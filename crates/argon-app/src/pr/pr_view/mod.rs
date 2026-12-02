@@ -26,6 +26,7 @@ use super::conversation::{Conversation, ConversationEvent};
 use super::header::{HeaderProps, header};
 use super::labels;
 use super::properties;
+use super::related::RelatedPrs;
 use super::session_chips::session_chips;
 use crate::agents::SessionCatalog;
 use crate::config_watch::{self, ConfigChanged};
@@ -112,6 +113,7 @@ pub struct PrView {
     merge_method: MergeMethod,
     merge_state: MergeState,
     conversation: Entity<Conversation>,
+    related: Entity<RelatedPrs>,
     commits: Entity<CommitsTab>,
     actions: Entity<ActionsTab>,
     review: Entity<ReviewTab>,
@@ -135,8 +137,16 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Self {
         let viewer_login = viewer_login(&key.host, cx);
-        let conversation =
-            cx.new(|cx| Conversation::new(key.clone(), viewer_login.clone(), window, cx));
+        let related = cx.new(|_| RelatedPrs::new(key.clone()));
+        let conversation = cx.new(|cx| {
+            Conversation::new(
+                key.clone(),
+                viewer_login.clone(),
+                related.clone(),
+                window,
+                cx,
+            )
+        });
         let commits = cx.new(|cx| CommitsTab::new(window, cx));
         let actions = cx.new(|cx| ActionsTab::new(window, cx));
         let review = cx.new(|cx| ReviewTab::new(window, cx));
@@ -238,6 +248,7 @@ impl PrView {
             merge_method: MergeMethod::Merge,
             merge_state: MergeState::Idle,
             conversation,
+            related,
             commits,
             actions,
             review,

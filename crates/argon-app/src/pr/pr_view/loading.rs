@@ -59,6 +59,9 @@ impl PrView {
             .update(cx, |tab, cx| tab.set_detail(detail.clone(), cx));
         self.review
             .update(cx, |tab, cx| tab.set_detail(detail.clone(), cx));
+        self.related.update(cx, |related, cx| {
+            related.reload(&detail.pr, &detail.body, cx)
+        });
         self.detail = Some(detail);
         self.reload_summary(cx);
         cx.notify();
