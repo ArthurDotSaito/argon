@@ -287,6 +287,12 @@ impl PrView {
         }
     }
 
+    pub fn show_related(&mut self, cx: &mut Context<Self>) {
+        self.set_tab(PrTab::Conversation, cx);
+        self.conversation
+            .update(cx, |conversation, cx| conversation.reveal_related(cx));
+    }
+
     fn sync_checks(&mut self, cx: &mut Context<Self>) {
         let (runs, error_line, running) = {
             let actions = self.actions.read(cx);

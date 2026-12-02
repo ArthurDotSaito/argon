@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::rc::Rc;
 
 use argon_core::{PrKey, Side, SubjectKind};
@@ -13,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 
@@ -235,6 +236,8 @@ pub struct Conversation {
     pub(super) viewer: Option<String>,
     pub(super) composer: Entity<Composer>,
     related: Entity<RelatedPrs>,
+    related_anchor: ScrollAnchor,
+    reveal_related: bool,
     scroll: ScrollHandle,
     _composer_events: Subscription,
     _related_observer: Subscription,
@@ -259,6 +262,7 @@ impl Conversation {
             })
         });
         let related_observer = cx.observe(&related, |_, _, cx| cx.notify());
+        let scroll = ScrollHandle::new();
         Self {
             detail: None,
             description: None,
@@ -275,7 +279,9 @@ impl Conversation {
             viewer,
             composer,
             related,
-            scroll: ScrollHandle::new(),
+            related_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            reveal_related: false,
+            scroll,
             _composer_events: composer_events,
             _related_observer: related_observer,
         }
@@ -344,6 +350,20 @@ impl Conversation {
             self.viewer = viewer;
             cx.notify();
         }
+    }
+
+    pub fn reveal_related(&mut self, cx: &mut Context<Self>) {
+        self.reveal_related = true;
+        cx.notify();
+    }
+
+    fn scroll_to_related(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !mem::take(&mut self.reveal_related) {
+            return;
+        }
+        self.related_anchor.scroll_to(window, cx);
+        let view = cx.entity_id();
+        window.on_next_frame(move |_, cx| cx.notify(view));
     }
 
     pub(super) fn toggle_order(&mut self, cx: &mut Context<Self>) {
@@ -472,7 +492,7 @@ fn thread_hunks(detail: &PrDetail) -> Vec<Option<String>> {
 }
 
 impl Render for Conversation {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scroller = div()
             .id("pr-conversation-scroll")
             .size_full()
@@ -482,7 +502,13 @@ impl Render for Conversation {
         let Some(detail) = self.detail.clone() else {
             return scroller;
         };
+        self.scroll_to_related(window, cx);
         let now = Utc::now();
+        let related = div()
+            .id("pr-related")
+            .w_full()
+            .anchor_scroll(Some(self.related_anchor.clone()))
+            .child(related_section(&self.related, cx));
         let content = v_flex()
             .w_full()
             .min_w_0()
@@ -493,7 +519,7 @@ impl Render for Conversation {
             .gap_5()
             .text_color(cx.theme().foreground)
             .children(self.readiness_card(&detail, cx))
-            .child(related_section(&self.related, cx))
+            .child(related)
             .child(self.description(&detail, now, cx))
             .child(self.activity_section(&detail, now, cx));
         scroller.child(content)

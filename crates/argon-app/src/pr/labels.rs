@@ -238,12 +238,15 @@ pub fn more_commits(count: usize) -> String {
     format!("… e mais {count}.")
 }
 
-pub fn hidden_events(commits: usize, bot: usize, events: usize) -> String {
-    let total = commits + bot + events;
-    let plural = |count: usize, one: &str, many: &str| match count {
+pub fn plural(count: usize, one: &str, many: &str) -> String {
+    match count {
         1 => format!("1 {one}"),
         count => format!("{count} {many}"),
-    };
+    }
+}
+
+pub fn hidden_events(commits: usize, bot: usize, events: usize) -> String {
+    let total = commits + bot + events;
     let parts: Vec<String> = [
         (commits, "commit", "commits"),
         (bot, "de bot", "de bots"),

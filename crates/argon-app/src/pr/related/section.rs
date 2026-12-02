@@ -8,12 +8,12 @@ use gpui_kit::{
 };
 
 use super::{RelatedOrigin, RelatedPr, RelatedPrs, RelatedState, open_link_dialog};
-use crate::center::CenterItem;
+use crate::inbox::InboxModel;
+use crate::issue::destination;
 use crate::pr::conversation::Conversation;
 use crate::pr::labels;
-use crate::pr::pr_view::{PrTab, PrView};
+use crate::pr::pr_view::PrView;
 use crate::ui;
-use crate::workspace::Workspace;
 
 const ROW_DIVIDER_OPACITY: f32 = 0.45;
 const REPO_MAX_WIDTH: f32 = 220.;
@@ -36,7 +36,7 @@ pub(crate) fn state_label(pr: &PullRequest) -> &'static str {
 }
 
 pub(crate) fn related_chip_text(count: usize) -> String {
-    format!("{count} relacionados")
+    labels::plural(count, "relacionado", "relacionados")
 }
 
 fn checks_label(checks: Option<ChecksState>) -> Option<&'static str> {
@@ -73,21 +73,15 @@ pub fn related_chip(count: usize, cx: &mut Context<PrView>) -> Option<AnyElement
             .label(related_chip_text(count))
             .xsmall()
             .outline()
-            .on_click(
-                cx.listener(|this, _: &ClickEvent, _, cx| this.set_tab(PrTab::Conversation, cx)),
-            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_related(cx)))
             .into_any_element()
     })
 }
 
 fn open_related(pr: &PullRequest, window: &mut Window, cx: &mut App) {
-    let Some(workspace) = Workspace::global(cx) else {
-        return;
-    };
-    let item = CenterItem::Pr(pr.key());
-    _ = workspace.update(cx, |workspace, cx| {
-        workspace.open_item(item, false, window, cx)
-    });
+    let in_inbox =
+        InboxModel::global(cx).is_some_and(|inbox| inbox.read(cx).pr(&pr.key()).is_some());
+    destination::open(&destination::linked_pr(pr, in_inbox), window, cx);
 }
 
 pub fn related_section(related: &Entity<RelatedPrs>, cx: &mut Context<Conversation>) -> Div {
@@ -299,6 +293,7 @@ mod tests {
 
     #[test]
     fn chip_text_counts() {
+        assert_eq!(related_chip_text(1), "1 relacionado");
         assert_eq!(related_chip_text(3), "3 relacionados");
     }
 
