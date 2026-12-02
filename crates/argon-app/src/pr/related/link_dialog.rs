@@ -95,6 +95,15 @@ fn rejection(pr_ref: &PrRef, own: &PrRef, taken: bool) -> Option<&'static str> {
     }
 }
 
+fn empty_list_message(query: &Query, host: &str, rejected: Option<&'static str>) -> SharedString {
+    match query {
+        Query::Search => labels::RELATED_LINK_NOT_FOUND.into(),
+        Query::Url(_) => rejected.unwrap_or(labels::RELATED_LINK_LOOKUP_HINT).into(),
+        Query::OtherHost => labels::related_other_host(host).into(),
+        Query::Invalid => labels::RELATED_LINK_NOT_A_PR.into(),
+    }
+}
+
 struct Suggestion {
     pr: PullRequest,
 }
@@ -174,10 +183,22 @@ impl LinkDialog {
         self.input.read(cx).value().to_string()
     }
 
+    fn query(&self, cx: &App) -> Query {
+        classify(&self.text(cx), &self.host)
+    }
+
+    fn url_rejection(&self, query: &Query, cx: &App) -> Option<&'static str> {
+        match query {
+            Query::Url(pr_ref) => self.rejection(pr_ref, cx),
+            _ => None,
+        }
+    }
+
     fn can_submit(&self, cx: &App) -> bool {
+        let query = self.query(cx);
         !self.resolving
             && (self.picked.is_some()
-                || matches!(classify(&self.text(cx), &self.host), Query::Url(_)))
+                || matches!(query, Query::Url(_)) && self.url_rejection(&query, cx).is_none())
     }
 
     fn known(&self, cx: &App) -> Vec<PullRequest> {
@@ -231,22 +252,12 @@ impl LinkDialog {
             self.finish(&pr.repo, pr.number, window, cx);
             return;
         }
-        let pr_ref = match classify(&self.text(cx), &self.host) {
-            Query::Url(pr_ref) => pr_ref,
-            Query::OtherHost => {
-                self.fail(labels::related_other_host(&self.host), cx);
-                return;
-            }
-            Query::Invalid => {
-                self.fail(labels::RELATED_LINK_NOT_A_PR, cx);
-                return;
-            }
-            Query::Search => return,
-        };
-        if let Some(message) = self.rejection(&pr_ref, cx) {
-            self.fail(message, cx);
+        if !self.can_submit(cx) {
             return;
         }
+        let Query::Url(pr_ref) = self.query(cx) else {
+            return;
+        };
         let known = self
             .known(cx)
             .into_iter()
@@ -361,20 +372,23 @@ impl LinkDialog {
 impl Render for LinkDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let suggestions = self.suggestions(cx);
-        let empty = suggestions.is_empty();
+        let empty_message = suggestions.is_empty().then(|| {
+            let query = self.query(cx);
+            empty_list_message(&query, &self.host, self.url_rejection(&query, cx))
+        });
         let rows: Vec<_> = suggestions
             .iter()
             .enumerate()
             .map(|(ix, suggestion)| self.suggestion_row(ix, suggestion, cx))
             .collect();
         let theme = cx.theme();
-        let list = if empty {
+        let list = if let Some(message) = empty_message {
             div()
                 .px_2()
                 .py_2()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(labels::RELATED_LINK_NOT_FOUND)
+                .child(message)
                 .into_any_element()
         } else {
             v_flex()
@@ -538,6 +552,32 @@ mod tests {
         assert_eq!(
             classify("http://github.com/acme/api/pull/7", HOST),
             Query::Url(PrRef::new("acme/api", 7))
+        );
+    }
+
+    #[test]
+    fn explains_why_nothing_is_listed() {
+        let message =
+            |text: &str, rejected| empty_list_message(&classify(text, HOST), HOST, rejected);
+        assert_eq!(message("slot", None), "Nada encontrado. Cole a URL do PR.");
+        assert_eq!(
+            message("https://github.com/acme/api/pull/7", None),
+            "Enter para buscar esse PR no GitHub"
+        );
+        assert_eq!(
+            message(
+                "https://github.com/acme/api/pull/7",
+                Some(labels::RELATED_LINK_TAKEN)
+            ),
+            "Esse PR já está relacionado"
+        );
+        assert_eq!(
+            message("https://gitlab.com/acme/api/pull/7", None),
+            "Só dá para vincular PRs de github.com"
+        );
+        assert_eq!(
+            message("https://github.com/acme/api", None),
+            "Isso não é um PR que eu consiga abrir"
         );
     }
 

@@ -276,6 +276,7 @@ pub const RELATED_LINK_PROMPT: &str = "Cole a URL do PR ou busque nos PRs que o 
 pub const RELATED_LINK_PLACEHOLDER: &str = "github.com/org/repo/pull/123 ou texto do título";
 pub const RELATED_LINK_CONFIRM: &str = "Vincular";
 pub const RELATED_LINK_NOT_FOUND: &str = "Nada encontrado. Cole a URL do PR.";
+pub const RELATED_LINK_LOOKUP_HINT: &str = "Enter para buscar esse PR no GitHub";
 pub const RELATED_LINK_NOT_A_PR: &str = "Isso não é um PR que eu consiga abrir";
 pub const RELATED_LINK_LOOKUP_FAILED: &str = "Não consegui consultar o GitHub";
 pub const RELATED_LINK_SELF: &str = "Esse é o próprio PR";
