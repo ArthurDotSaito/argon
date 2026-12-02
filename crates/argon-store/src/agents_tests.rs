@@ -24,6 +24,27 @@ pub(crate) fn new_session(id: &str) -> NewAgentSession {
 }
 
 #[test]
+fn session_row_is_archived_when_status_or_pending_archive() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    let mut row = store.session("s1").unwrap().unwrap();
+
+    row.status = SessionStatus::Archived;
+    assert!(row.is_archived());
+
+    row.status = SessionStatus::Completed;
+    row.failure_reason = Some(crate::ARCHIVE_PENDING.to_owned());
+    assert!(row.is_archived());
+
+    row.failure_reason = None;
+    assert!(!row.is_archived());
+
+    row.status = SessionStatus::Failed;
+    row.failure_reason = Some("boom".to_owned());
+    assert!(!row.is_archived());
+}
+
+#[test]
 fn local_roots_round_trip_and_never_feed_worktree_cleanup() {
     let mut store = Store::open_in_memory().unwrap();
     let mut session = new_session("s1");
