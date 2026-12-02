@@ -85,6 +85,16 @@ pub(crate) fn link_candidates<'a>(
         .collect()
 }
 
+fn rejection(pr_ref: &PrRef, own: &PrRef, taken: bool) -> Option<&'static str> {
+    if pr_ref == own {
+        Some(labels::RELATED_LINK_SELF)
+    } else if taken {
+        Some(labels::RELATED_LINK_TAKEN)
+    } else {
+        None
+    }
+}
+
 struct Suggestion {
     pr: PullRequest,
 }
@@ -149,6 +159,8 @@ impl LinkDialog {
     ) {
         match event {
             InputEvent::Change => {
+                self.task = None;
+                self.resolving = false;
                 self.picked = None;
                 self.error = None;
                 cx.notify();
@@ -231,12 +243,8 @@ impl LinkDialog {
             }
             Query::Search => return,
         };
-        if pr_ref == self.own {
-            self.fail(labels::RELATED_LINK_SELF, cx);
-            return;
-        }
-        if self.related.read(cx).contains(&pr_ref) {
-            self.fail(labels::RELATED_LINK_TAKEN, cx);
+        if let Some(message) = self.rejection(&pr_ref, cx) {
+            self.fail(message, cx);
             return;
         }
         let known = self
@@ -247,6 +255,10 @@ impl LinkDialog {
             Some(pr) => self.finish(&pr.repo, pr.number, window, cx),
             None => self.resolve(pr_ref, window, cx),
         }
+    }
+
+    fn rejection(&self, pr_ref: &PrRef, cx: &App) -> Option<&'static str> {
+        rejection(pr_ref, &self.own, self.related.read(cx).contains(pr_ref))
     }
 
     fn resolve(&mut self, pr_ref: PrRef, window: &mut Window, cx: &mut Context<Self>) {
@@ -270,7 +282,10 @@ impl LinkDialog {
                 this.resolving = false;
                 match found {
                     Ok(prs) => match prs.into_iter().next() {
-                        Some(pr) => this.finish(&pr.repo, pr.number, window, cx),
+                        Some(pr) => match this.rejection(&PrRef::new(&pr.repo, pr.number), cx) {
+                            Some(message) => this.fail(message, cx),
+                            None => this.finish(&pr.repo, pr.number, window, cx),
+                        },
                         None => this.fail(labels::RELATED_LINK_NOT_A_PR, cx),
                     },
                     Err(error) => {
@@ -492,6 +507,20 @@ mod tests {
         let found = link_candidates("same", known.iter(), &own(), HOST, |_| false);
         assert_eq!(found.len(), MAX_CANDIDATES);
         assert_eq!(found[0].number, 101);
+    }
+
+    #[test]
+    fn rejects_the_own_pr_and_the_already_related() {
+        let other = PrRef::new("acme/api", 2);
+        assert_eq!(
+            rejection(&own(), &own(), false),
+            Some("Esse é o próprio PR")
+        );
+        assert_eq!(
+            rejection(&other, &own(), true),
+            Some("Esse PR já está relacionado")
+        );
+        assert_eq!(rejection(&other, &own(), false), None);
     }
 
     #[test]
