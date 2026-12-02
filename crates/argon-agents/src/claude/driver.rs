@@ -573,7 +573,7 @@ impl Session {
                 tool_name,
                 ask,
                 input,
-            } => self.ask(request_id, tool_name, ask, input),
+            } => self.ask(request_id, tool_name, *ask, input),
             ClaudeLine::Events(events) => self.shared.emit_all(events),
             ClaudeLine::ApiError(text) => self.turns.api_error(text),
             ClaudeLine::Ignore => {}

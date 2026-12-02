@@ -705,6 +705,7 @@ fn ask(
         title,
         paths,
         options,
+        subagent: None,
     })
 }
 

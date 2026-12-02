@@ -405,6 +405,7 @@ fn permission_asked(data: &Value, session_id: String) -> OpencodeEvent {
                 Vec::new()
             },
             options: native_options_for(kind),
+            subagent: None,
         },
     }
 }

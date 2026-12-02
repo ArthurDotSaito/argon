@@ -30,7 +30,7 @@ pub(crate) enum ClaudeLine {
     Permission {
         request_id: String,
         tool_name: String,
-        ask: PermissionAsk,
+        ask: Box<PermissionAsk>,
         input: Value,
     },
     ApiError(String),
@@ -52,6 +52,17 @@ pub(crate) fn parse_line(line: &str) -> ClaudeLine {
         Some("control_request") => parse_control_request(&value),
         Some("result") => parse_result(&value),
         _ => ClaudeLine::Ignore,
+    }
+}
+
+const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+const SUBAGENT_KEY: &str = "subagent_type";
+
+fn dispatched_subagent(tool_name: &str, input: &Value) -> Option<String> {
+    if SUBAGENT_TOOLS.contains(&tool_name) {
+        json_text(input, SUBAGENT_KEY)
+    } else {
+        None
     }
 }
 
@@ -276,13 +287,14 @@ fn parse_control_request(value: &Value) -> ClaudeLine {
     let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
     ClaudeLine::Permission {
         request_id,
-        ask: PermissionAsk {
+        ask: Box::new(PermissionAsk {
             tool_call_id: json_text(request, "tool_use_id"),
             kind: kind_for(&tool_name).to_owned(),
             title: ask_title(&tool_name, &input),
             paths: input_paths(&input),
             options: native_options_for(kind_for(&tool_name)),
-        },
+            subagent: dispatched_subagent(&tool_name, &input),
+        }),
         tool_name,
         input,
     }

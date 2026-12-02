@@ -37,6 +37,7 @@ fn native_ask(kind: &str, paths: &[String]) -> PermissionAsk {
         title: "Tool".to_owned(),
         paths: paths.to_vec(),
         options: native_options_for(kind),
+        subagent: None,
     }
 }
 

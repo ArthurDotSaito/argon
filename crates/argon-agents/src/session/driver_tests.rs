@@ -730,6 +730,7 @@ fn ask(kind: &str, paths: &[&str]) -> PermissionAsk {
                 kind: id.into(),
             })
             .collect(),
+        subagent: None,
     }
 }
 
