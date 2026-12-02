@@ -255,6 +255,16 @@ ALTER TABLE agent_sessions ADD COLUMN refresh_project INTEGER NOT NULL DEFAULT 0
 
 const SESSION_LOCAL_ROOTS: &str = "ALTER TABLE agent_sessions ADD COLUMN local_roots TEXT NULL;";
 
+const PR_LINKS: &str = "
+CREATE TABLE pr_links (
+    host TEXT NOT NULL,
+    repo_a TEXT NOT NULL, number_a INTEGER NOT NULL,
+    repo_b TEXT NOT NULL, number_b INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (host, repo_a, number_a, repo_b, number_b)
+);
+";
+
 const MIGRATIONS: &[M<'static>] = &[
     M::up(INITIAL),
     M::up(COMPOSITE_PR_KEY),
@@ -267,6 +277,7 @@ const MIGRATIONS: &[M<'static>] = &[
     M::up(SESSION_KIND_AND_PLAN_DRAFTS),
     M::up(PR_SUMMARIES),
     M::up(SESSION_LOCAL_ROOTS),
+    M::up(PR_LINKS),
 ];
 
 fn migrations() -> Migrations<'static> {

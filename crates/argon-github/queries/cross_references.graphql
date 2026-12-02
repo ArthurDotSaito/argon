@@ -1,0 +1,23 @@
+query CrossReferences($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      number
+      repository {
+        nameWithOwner
+      }
+      timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 50) {
+        nodes {
+          ... on CrossReferencedEvent {
+            source {
+              __typename
+              ... on PullRequest {
+                ...PullRequestFields
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+

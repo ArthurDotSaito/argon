@@ -33,7 +33,7 @@ pub struct GithubClient {
     pub(crate) host: String,
     pub(crate) token: String,
     pub(crate) http: reqwest::Client,
-    graphql_url: String,
+    pub(crate) graphql_url: String,
     pub(crate) rest_url: String,
     dropped_nodes: AtomicUsize,
 }

@@ -120,6 +120,13 @@ pub struct SessionRow {
     pub local_roots: Vec<PathBuf>,
 }
 
+impl SessionRow {
+    pub fn is_archived(&self) -> bool {
+        self.status == SessionStatus::Archived
+            || self.failure_reason.as_deref() == Some(crate::ARCHIVE_PENDING)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredFinding {
     pub id: i64,

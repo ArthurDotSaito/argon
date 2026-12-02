@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::error::{GithubError, Result};
+use crate::related::ALIAS_PREFIX;
 
 const RATE_LIMITED: &str = "RATE_LIMITED";
 
@@ -58,6 +59,9 @@ impl GraphQlError {
     fn partial_path(&self) -> Option<String> {
         match self.path.as_deref()? {
             [Value::String(root), Value::String(_), ..] if root == "node" => {
+                Some(describe_path(self.path.as_deref()?))
+            }
+            [Value::String(alias), ..] if is_related_alias(alias) => {
                 Some(describe_path(self.path.as_deref()?))
             }
             _ => None,
@@ -117,6 +121,12 @@ impl<T> Envelope<T> {
             partial_paths,
         })
     }
+}
+
+fn is_related_alias(name: &str) -> bool {
+    name.strip_prefix(ALIAS_PREFIX).is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 fn describe_path(path: &[Value]) -> String {
@@ -470,6 +480,14 @@ mod tests {
     use super::*;
 
     const PARTIAL_PAGE: &str = include_str!("../tests/fixtures/search_page_partial.json");
+
+    #[test]
+    fn related_alias_is_the_prefix_followed_by_digits_only() {
+        assert!(is_related_alias("r12"));
+        assert!(!is_related_alias("r"));
+        assert!(!is_related_alias("r1x"));
+        assert!(!is_related_alias("repository"));
+    }
 
     fn reset() -> DateTime<Utc> {
         "2026-11-02T14:00:00Z".parse().unwrap()

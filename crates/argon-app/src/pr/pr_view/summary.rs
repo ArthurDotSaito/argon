@@ -6,14 +6,14 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
 };
-use gpui_kit::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{Context, Div, ParentElement as _, Styled as _, Window, div};
 
 use super::{Load, PrView};
 use crate::agents::{SummaryTarget, Target, open_start_dialog};
 use crate::pr::labels;
+use crate::pr::session_chips::open_session_beside;
 use crate::services::{AppServices, flatten};
 use crate::ui;
-use crate::workspace::{SessionPlacement, Workspace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SummaryStatus {
@@ -29,14 +29,6 @@ pub fn summary_status(summary: Option<&PrSummary>, head_oid: &str) -> SummarySta
             SummaryStatus::Fresh
         }
         Some(_) => SummaryStatus::Stale,
-    }
-}
-
-fn open_session_beside(session_id: String, window: &mut Window, cx: &mut App) {
-    if let Some(workspace) = Workspace::global(cx) {
-        _ = workspace.update(cx, |workspace, cx| {
-            workspace.open_session(session_id, SessionPlacement::BesideSubject, window, cx)
-        });
     }
 }
 

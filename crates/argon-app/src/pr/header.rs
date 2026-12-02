@@ -40,7 +40,12 @@ pub struct HeaderProps<'a> {
     pub viewer: Option<&'a str>,
 }
 
-pub fn header(props: &HeaderProps<'_>, actions: Vec<AnyElement>, cx: &mut Context<PrView>) -> Div {
+pub fn header(
+    props: &HeaderProps<'_>,
+    actions: Vec<AnyElement>,
+    session_chips: Option<Div>,
+    cx: &mut Context<PrView>,
+) -> Div {
     let pr = props.pr;
     let refresh = Button::new("pr-refresh")
         .icon(Icon::new(IconName::RefreshCw))
@@ -120,6 +125,7 @@ pub fn header(props: &HeaderProps<'_>, actions: Vec<AnyElement>, cx: &mut Contex
         )
         .child(title)
         .child(properties::state_line(props, cx))
+        .children(session_chips)
         .children(status)
 }
 

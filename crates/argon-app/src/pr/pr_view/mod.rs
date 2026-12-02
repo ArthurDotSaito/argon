@@ -5,6 +5,7 @@ mod loading;
 mod merge;
 mod summary;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use argon_core::{PanelState, PrKey, PullRequest, Reason, RepoKey, Side};
@@ -12,7 +13,8 @@ use argon_github::{MergeMethod, PrDetail};
 use argon_store::PrSummary;
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
@@ -25,6 +27,9 @@ use super::conversation::{Conversation, ConversationEvent};
 use super::header::{HeaderProps, header};
 use super::labels;
 use super::properties;
+use super::related::{RelatedEvent, RelatedPrs, RelatedState, related_chip};
+use super::session_chips::session_chips;
+use crate::agents::SessionCatalog;
 use crate::config_watch::{self, ConfigChanged};
 use crate::inbox::InboxModel;
 use crate::keymap::PR_VIEW_CONTEXT;
@@ -32,6 +37,7 @@ use crate::review::{
     DraftsBus, DraftsChanged, ProjectsChanged, ReviewScope, ReviewTab, ReviewTabEvent,
 };
 use crate::services::{AppServices, Services};
+use crate::workspace::Workspace;
 
 pub use body::{
     failure_banner, failure_panel, fallback_header, retry_button, skeleton, tab_button,
@@ -108,6 +114,7 @@ pub struct PrView {
     merge_method: MergeMethod,
     merge_state: MergeState,
     conversation: Entity<Conversation>,
+    related: Entity<RelatedPrs>,
     commits: Entity<CommitsTab>,
     actions: Entity<ActionsTab>,
     review: Entity<ReviewTab>,
@@ -131,13 +138,21 @@ impl PrView {
         cx: &mut Context<Self>,
     ) -> Self {
         let viewer_login = viewer_login(&key.host, cx);
-        let conversation =
-            cx.new(|cx| Conversation::new(key.clone(), viewer_login.clone(), window, cx));
+        let related = cx.new(|_| RelatedPrs::new(key.clone()));
+        let conversation = cx.new(|cx| {
+            Conversation::new(
+                key.clone(),
+                viewer_login.clone(),
+                related.clone(),
+                window,
+                cx,
+            )
+        });
         let commits = cx.new(|cx| CommitsTab::new(window, cx));
         let actions = cx.new(|cx| ActionsTab::new(window, cx));
         let review = cx.new(|cx| ReviewTab::new(window, cx));
         let drafts = DraftsBus::global(cx);
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(
                 &conversation,
                 window,
@@ -166,6 +181,12 @@ impl PrView {
                     }
                 },
             ),
+            cx.observe(&related, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&related, window, |_, _, event, window, cx| match event {
+                RelatedEvent::WriteFailed => {
+                    window.push_notification(Notification::error(labels::RELATED_WRITE_FAILED), cx)
+                }
+            }),
             cx.observe(&commits, |_, _, cx| cx.notify()),
             cx.subscribe(&commits, |this, _, event, cx| match event {
                 CommitsEvent::OpenCommit { oid, headline } => this.set_review_scope(
@@ -207,6 +228,12 @@ impl PrView {
                 },
             ),
         ];
+        if let Some(catalog) = SessionCatalog::global(cx) {
+            subscriptions.push(cx.observe(&catalog, |_, _, cx| cx.notify()));
+        }
+        if let Some(workspace) = Workspace::global(cx).and_then(|weak| weak.upgrade()) {
+            subscriptions.push(cx.observe(&workspace, |_, _, cx| cx.notify()));
+        }
         let panel = config_watch::current(cx).appearance.pr_panel;
         let store_pr = inbox.read(cx).pr(&key).cloned().map(Rc::new);
         let seen_updated_at = store_pr.as_ref().map(|pr| pr.updated_at);
@@ -228,6 +255,7 @@ impl PrView {
             merge_method: MergeMethod::Merge,
             merge_state: MergeState::Idle,
             conversation,
+            related,
             commits,
             actions,
             review,
@@ -257,6 +285,12 @@ impl PrView {
                 .update(cx, |review, cx| review.set_active(tab == PrTab::Review, cx));
             cx.notify();
         }
+    }
+
+    pub fn show_related(&mut self, cx: &mut Context<Self>) {
+        self.set_tab(PrTab::Conversation, cx);
+        self.conversation
+            .update(cx, |conversation, cx| conversation.reveal_related(cx));
     }
 
     fn sync_checks(&mut self, cx: &mut Context<Self>) {
@@ -388,7 +422,26 @@ impl Render for PrView {
                 let show_review = self.tab != PrTab::Review;
                 let actions = properties::action_buttons(&props, show_review, cx);
                 let panel = show_panel.then(|| properties::panel(&props, reason.as_ref(), cx));
-                (header(&props, actions, cx), panel)
+                let cards = SessionCatalog::global(cx)
+                    .map(|catalog| catalog.read(cx).open_for_pr(&self.key, now, cx))
+                    .unwrap_or_default();
+                let open: HashSet<String> = Workspace::global(cx)
+                    .and_then(|workspace| workspace.upgrade())
+                    .map(|workspace| {
+                        cards
+                            .iter()
+                            .filter(|card| workspace.read(cx).is_session_open(&card.id, cx))
+                            .map(|card| card.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let count = match self.related.read(cx).state() {
+                    RelatedState::Ready(related) => related.len(),
+                    _ => 0,
+                };
+                let extras = related_chip(count, cx).into_iter().collect();
+                let chips = session_chips(&cards, &|id| open.contains(id), extras, cx);
+                (header(&props, actions, chips, cx), panel)
             }
             None => (body::pr_fallback_header(cx), None),
         };

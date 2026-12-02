@@ -1,5 +1,28 @@
-use argon_core::{IssueRef, PrState, ReviewState};
+use argon_core::{IssueRef, PrState, ReviewState, SessionKind};
 use argon_github::MergeMethod;
+
+use crate::agents::CardStatus;
+
+pub const SESSIONS: &str = "Sessões";
+pub const OPEN_SESSION_BESIDE: &str = "Abrir ao lado";
+
+pub fn session_kind(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Review => "Review",
+        SessionKind::Summary => "Summary",
+        SessionKind::Plan => "Plan",
+    }
+}
+
+pub fn session_status(status: CardStatus) -> &'static str {
+    match status {
+        CardStatus::Running => "rodando",
+        CardStatus::Awaiting => "aguardando você",
+        CardStatus::Completed => "concluída",
+        CardStatus::Failed => "falhou",
+        CardStatus::Archived => "arquivada",
+    }
+}
 
 pub const OPEN_ON_GITHUB: &str = "Abrir no GitHub";
 pub const OPEN_ISSUE: &str = "Abrir a issue";
@@ -215,12 +238,15 @@ pub fn more_commits(count: usize) -> String {
     format!("… e mais {count}.")
 }
 
-pub fn hidden_events(commits: usize, bot: usize, events: usize) -> String {
-    let total = commits + bot + events;
-    let plural = |count: usize, one: &str, many: &str| match count {
+pub fn plural(count: usize, one: &str, many: &str) -> String {
+    match count {
         1 => format!("1 {one}"),
         count => format!("{count} {many}"),
-    };
+    }
+}
+
+pub fn hidden_events(commits: usize, bot: usize, events: usize) -> String {
+    let total = commits + bot + events;
     let parts: Vec<String> = [
         (commits, "commit", "commits"),
         (bot, "de bot", "de bots"),
@@ -235,6 +261,38 @@ pub fn hidden_events(commits: usize, bot: usize, events: usize) -> String {
         plural(total, "item oculto", "itens ocultos"),
         parts.join(", ")
     )
+}
+
+pub const RELATED_TITLE: &str = "PRs relacionados";
+pub const RELATED_LINK: &str = "+ Vincular PR";
+pub const RELATED_ORIGIN_MANUAL: &str = "manual";
+pub const RELATED_ORIGIN_BODY: &str = "na descrição";
+pub const RELATED_ORIGIN_CITED: &str = "citou este PR";
+pub const RELATED_EMPTY: &str = "Nenhum PR relacionado. Links na descrição aparecem aqui sozinhos; use “+ Vincular PR” para os outros.";
+pub const RELATED_LOADING: &str = "Buscando PRs relacionados…";
+pub const RELATED_FAILED: &str = "Não consegui buscar os PRs relacionados";
+pub const RELATED_UNLINK: &str = "Remover vínculo";
+pub const RELATED_LINK_PROMPT: &str = "Cole a URL do PR ou busque nos PRs que o Argon conhece";
+pub const RELATED_LINK_PLACEHOLDER: &str = "github.com/org/repo/pull/123 ou texto do título";
+pub const RELATED_LINK_CONFIRM: &str = "Vincular";
+pub const RELATED_LINK_NOT_FOUND: &str = "Nada encontrado. Cole a URL do PR.";
+pub const RELATED_LINK_LOOKUP_HINT: &str = "Enter para buscar esse PR no GitHub";
+pub const RELATED_LINK_NOT_A_PR: &str = "Isso não é um PR que eu consiga abrir";
+pub const RELATED_LINK_LOOKUP_FAILED: &str = "Não consegui consultar o GitHub";
+pub const RELATED_LINK_SELF: &str = "Esse é o próprio PR";
+pub const RELATED_LINK_TAKEN: &str = "Esse PR já está relacionado";
+pub const RELATED_WRITE_FAILED: &str = "Não consegui salvar o vínculo";
+
+pub fn related_dialog_title(number: u64) -> String {
+    format!("Vincular PR ao #{number}")
+}
+
+pub fn related_other_host(host: &str) -> String {
+    format!("Só dá para vincular PRs de {host}")
+}
+
+pub fn related_linked(repo: &str, number: u64) -> String {
+    format!("Vinculado. Aparece também em {repo}#{number}")
 }
 
 #[cfg(test)]

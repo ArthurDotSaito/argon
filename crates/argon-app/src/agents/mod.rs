@@ -8,7 +8,7 @@ mod context;
 mod detection;
 mod diff_lines;
 mod finding_card;
-mod finding_set;
+pub(crate) mod finding_set;
 mod grouping;
 mod labels;
 mod launcher;
@@ -22,7 +22,7 @@ mod plan_card;
 mod recovery;
 mod resume;
 mod safe_markdown;
-mod session_actions;
+pub(crate) mod session_actions;
 mod session_tab;
 mod sessions;
 mod sessions_list;
@@ -39,6 +39,7 @@ mod usage_view;
 pub mod warmup;
 
 pub use agents_view::AgentsView;
+pub(crate) use card_status::CardStatus;
 pub use card_status::SessionFilter;
 pub use catalog::SessionCatalog;
 pub(crate) use choice::{Choice, permission_choices};
@@ -55,6 +56,7 @@ pub use panel_labels::status_bar as activity_label;
 pub(crate) use safe_markdown::agent_markdown;
 pub use session_tab::{SessionTab, session_tab_title};
 pub use sessions::{Activity, AgentSessions, AgentsEvent};
+pub(crate) use sessions_list::SessionCard;
 pub use start_dialog::{
     PlanTarget, ReviewTarget, SummaryTarget, Target, open as open_start_dialog,
 };

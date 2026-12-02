@@ -5,7 +5,7 @@ use argon_agents::{
     AgentSessionHandle, SessionContext, Transport, WorktreeManager, agent_spec_for, resume_session,
 };
 use argon_core::{Config, PermissionMode, SessionKind};
-use argon_store::{ARCHIVE_PENDING, SessionRow, SessionStatus};
+use argon_store::SessionRow;
 use gpui_kit::{Context, SharedString};
 
 use super::panel_labels as labels;
@@ -21,12 +21,8 @@ struct Resumed {
     handle: AgentSessionHandle,
 }
 
-fn is_archived(row: &SessionRow) -> bool {
-    row.status == SessionStatus::Archived || row.failure_reason.as_deref() == Some(ARCHIVE_PENDING)
-}
-
 fn resume_target(row: &SessionRow) -> Result<(String, PathBuf), &'static str> {
-    if is_archived(row) {
+    if row.is_archived() {
         return Err(labels::SESSION_ARCHIVED);
     }
     let acp_session = row.acp_session_id.clone().ok_or(labels::NO_ACP_SESSION)?;
@@ -57,7 +53,7 @@ fn session_context(row: &SessionRow, worktree: PathBuf) -> SessionContext {
 async fn still_resumable(rows: &StoreHandle, id: &str) -> bool {
     let id = id.to_owned();
     match flatten(rows.call(move |store| store.session(&id)).await) {
-        Ok(Some(row)) => !is_archived(&row),
+        Ok(Some(row)) => !row.is_archived(),
         _ => false,
     }
 }
@@ -194,6 +190,7 @@ impl AgentSessions {
 #[cfg(test)]
 mod tests {
     use argon_core::{AgentKind, PrKey, SessionKind};
+    use argon_store::{ARCHIVE_PENDING, SessionStatus};
 
     use super::*;
 
