@@ -61,6 +61,14 @@ pub(super) fn session_info(row: &SessionRow, worktree_present: bool, cx: &App) -
     }
 }
 
+fn keeps_history_row(row: &SessionRow, pr: &PrKey) -> bool {
+    row.pr == *pr && row.kind != SessionKind::Plan && !row.is_archived()
+}
+
+pub(crate) fn chip_order(cards: &mut [SessionCard]) {
+    cards.sort_by_key(|card| (!card.status.is_active(), std::cmp::Reverse(card.created_at)));
+}
+
 struct SessionCatalogHandle(Entity<SessionCatalog>);
 
 impl Global for SessionCatalogHandle {}
@@ -171,6 +179,35 @@ impl SessionCatalog {
                 ));
             }
         }
+        cards
+    }
+
+    #[expect(dead_code, reason = "consumed by the PR screen session chips")]
+    pub fn open_for_pr(&self, pr: &PrKey, now: DateTime<Utc>, cx: &App) -> Vec<SessionCard> {
+        let mut cards = Vec::new();
+        let mut live = HashSet::new();
+        for thread in self.sessions.read(cx).threads() {
+            let thread = thread.read(cx);
+            live.insert(thread.info().session_id.clone());
+            let info = thread.info();
+            if info.pr == *pr
+                && info.kind != SessionKind::Plan
+                && thread.card_status() != CardStatus::Archived
+            {
+                cards.push(SessionCard::from_thread(thread, now));
+            }
+        }
+        for history in &self.history {
+            if !live.contains(&history.row.id) && keeps_history_row(&history.row, pr) {
+                cards.push(SessionCard::from_row(
+                    &history.row,
+                    history.counts,
+                    history.worktree_present,
+                    cx,
+                ));
+            }
+        }
+        chip_order(&mut cards);
         cards
     }
 
@@ -305,5 +342,105 @@ impl SessionCatalog {
             self.agents_active = active;
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use argon_core::AgentKind;
+    use chrono::TimeZone as _;
+
+    use super::*;
+    use crate::agents::session_actions::SessionControls;
+
+    fn at(hour: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 1, 1, hour, 0, 0).unwrap()
+    }
+
+    fn card(id: &str, status: CardStatus, hour: u32) -> SessionCard {
+        SessionCard {
+            id: id.into(),
+            pr: PrKey::new("github.com", "PR_1"),
+            kind: SessionKind::Review,
+            number: None,
+            agent: SharedString::default(),
+            model: SharedString::default(),
+            status,
+            counts: SeverityCounts::default(),
+            elapsed: SharedString::default(),
+            created_at: at(hour),
+            note: None,
+            controls: SessionControls {
+                id: id.into(),
+                status,
+                resume: None,
+                worktree: None,
+            },
+        }
+    }
+
+    fn row(kind: SessionKind, status: SessionStatus, pr: &str) -> SessionRow {
+        SessionRow {
+            id: "s1".into(),
+            pr: PrKey::new("github.com", pr),
+            agent: AgentKind::ClaudeCode,
+            model: "default".into(),
+            template: "review-padrao".into(),
+            status,
+            worktree_path: None,
+            acp_session_id: None,
+            transport: "acp".into(),
+            permission_mode: "supervised".into(),
+            nonce: String::new(),
+            allowed_files: Vec::new(),
+            created_at: at(8),
+            updated_at: at(9),
+            model_label: None,
+            failure_reason: None,
+            kind,
+            base_sha: None,
+            related_worktrees: Vec::new(),
+            repo: None,
+            pr_number: None,
+            refresh_project: false,
+            local_roots: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn chip_order_puts_active_first_then_newest() {
+        let mut cards = vec![
+            card("completed", CardStatus::Completed, 10),
+            card("running", CardStatus::Running, 8),
+            card("awaiting", CardStatus::Awaiting, 9),
+            card("failed", CardStatus::Failed, 11),
+        ];
+        chip_order(&mut cards);
+        let ids: Vec<_> = cards.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, ["awaiting", "running", "failed", "completed"]);
+    }
+
+    #[test]
+    fn keeps_history_row_filters_plan_archived_and_other_prs() {
+        let pr = PrKey::new("github.com", "PR_1");
+        assert!(!keeps_history_row(
+            &row(SessionKind::Plan, SessionStatus::Completed, "PR_1"),
+            &pr
+        ));
+        assert!(!keeps_history_row(
+            &row(SessionKind::Review, SessionStatus::Archived, "PR_1"),
+            &pr
+        ));
+        let mut pending = row(SessionKind::Summary, SessionStatus::Completed, "PR_1");
+        pending.failure_reason = Some(argon_store::ARCHIVE_PENDING.to_owned());
+        assert!(!keeps_history_row(&pending, &pr));
+        assert!(!keeps_history_row(
+            &row(SessionKind::Review, SessionStatus::Completed, "PR_2"),
+            &pr
+        ));
+        assert!(keeps_history_row(
+            &row(SessionKind::Review, SessionStatus::Completed, "PR_1"),
+            &pr
+        ));
     }
 }
