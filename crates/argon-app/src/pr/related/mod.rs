@@ -1,4 +1,5 @@
 mod model;
+mod section;
 
 use argon_core::{PrId, PrKey, PrRef, PullRequest, body_pr_refs};
 use argon_store::Store;
@@ -6,8 +7,9 @@ use gpui_kit::{Context, Task};
 
 use crate::pr::labels;
 use crate::services::{AppServices, Services, flatten};
-pub use model::{RelatedPr, RelatedState};
+pub use model::{RelatedOrigin, RelatedPr, RelatedState};
 use model::{merge_related, requested_refs};
+pub use section::{related_chip, related_section};
 
 struct Source {
     pr: PullRequest,
@@ -73,9 +75,12 @@ impl RelatedPrs {
         cx.notify();
     }
 
-    #[expect(dead_code, reason = "read by the related section")]
     pub fn state(&self) -> &RelatedState {
         &self.state
+    }
+
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
     }
 
     #[expect(dead_code, reason = "called by the link dialog")]
@@ -85,7 +90,6 @@ impl RelatedPrs {
         });
     }
 
-    #[expect(dead_code, reason = "called by the related section")]
     pub fn unlink(&mut self, other: &PrRef, cx: &mut Context<Self>) {
         let other = other.clone();
         self.write(cx, move |store, host, own| {
@@ -138,7 +142,8 @@ impl RelatedPrs {
     }
 
     fn fail(&mut self, error: String, cx: &mut Context<Self>) {
-        self.state = RelatedState::Failed(error.into());
+        tracing::warn!(%error, pr = ?self.key, "related pull requests unavailable");
+        self.state = RelatedState::Failed;
         cx.notify();
     }
 }

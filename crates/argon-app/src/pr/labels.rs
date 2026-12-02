@@ -260,6 +260,16 @@ pub fn hidden_events(commits: usize, bot: usize, events: usize) -> String {
     )
 }
 
+pub const RELATED_TITLE: &str = "PRs relacionados";
+pub const RELATED_LINK: &str = "+ Vincular PR";
+pub const RELATED_ORIGIN_MANUAL: &str = "manual";
+pub const RELATED_ORIGIN_BODY: &str = "na descrição";
+pub const RELATED_ORIGIN_CITED: &str = "citou este PR";
+pub const RELATED_EMPTY: &str = "Nenhum PR relacionado. Links na descrição aparecem aqui sozinhos; use “+ Vincular PR” para os outros.";
+pub const RELATED_LOADING: &str = "Buscando PRs relacionados…";
+pub const RELATED_FAILED: &str = "Não consegui buscar os PRs relacionados";
+pub const RELATED_UNLINK: &str = "Remover vínculo";
+
 #[cfg(test)]
 mod tests {
     use super::*;

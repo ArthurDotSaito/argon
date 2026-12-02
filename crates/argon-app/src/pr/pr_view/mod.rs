@@ -26,7 +26,7 @@ use super::conversation::{Conversation, ConversationEvent};
 use super::header::{HeaderProps, header};
 use super::labels;
 use super::properties;
-use super::related::RelatedPrs;
+use super::related::{RelatedPrs, RelatedState, related_chip};
 use super::session_chips::session_chips;
 use crate::agents::SessionCatalog;
 use crate::config_watch::{self, ConfigChanged};
@@ -180,6 +180,7 @@ impl PrView {
                     }
                 },
             ),
+            cx.observe(&related, |_, _, cx| cx.notify()),
             cx.observe(&commits, |_, _, cx| cx.notify()),
             cx.subscribe(&commits, |this, _, event, cx| match event {
                 CommitsEvent::OpenCommit { oid, headline } => this.set_review_scope(
@@ -422,7 +423,12 @@ impl Render for PrView {
                             .collect()
                     })
                     .unwrap_or_default();
-                let chips = session_chips(&cards, &|id| open.contains(id), Vec::new(), cx);
+                let count = match self.related.read(cx).state() {
+                    RelatedState::Ready(related) => related.len(),
+                    _ => 0,
+                };
+                let extras = related_chip(count, cx).into_iter().collect();
+                let chips = session_chips(&cards, &|id| open.contains(id), extras, cx);
                 (header(&props, actions, chips, cx), panel)
             }
             None => (body::pr_fallback_header(cx), None),

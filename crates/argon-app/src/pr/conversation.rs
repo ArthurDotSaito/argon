@@ -21,7 +21,7 @@ use super::activity::{ActivityFilter, ActivityOrder};
 use super::activity_view::link;
 use super::comment_check::{SentComment, may_have_landed};
 use super::labels;
-use super::related::RelatedPrs;
+use super::related::{RelatedPrs, related_section};
 use super::timeline_item::{MarkdownBlock, strip_html_comments};
 use crate::services::AppServices;
 use crate::ui;
@@ -234,10 +234,10 @@ pub struct Conversation {
     pub(super) error_line: Option<SharedString>,
     pub(super) viewer: Option<String>,
     pub(super) composer: Entity<Composer>,
-    #[expect(dead_code, reason = "rendered in the related section")]
     related: Entity<RelatedPrs>,
     scroll: ScrollHandle,
     _composer_events: Subscription,
+    _related_observer: Subscription,
 }
 
 impl EventEmitter<ConversationEvent> for Conversation {}
@@ -258,6 +258,7 @@ impl Conversation {
                 ComposerEvent::Recheck => ConversationEvent::Recheck,
             })
         });
+        let related_observer = cx.observe(&related, |_, _, cx| cx.notify());
         Self {
             detail: None,
             description: None,
@@ -276,6 +277,7 @@ impl Conversation {
             related,
             scroll: ScrollHandle::new(),
             _composer_events: composer_events,
+            _related_observer: related_observer,
         }
     }
 
@@ -491,6 +493,7 @@ impl Render for Conversation {
             .gap_5()
             .text_color(cx.theme().foreground)
             .children(self.readiness_card(&detail, cx))
+            .child(related_section(&self.related, cx))
             .child(self.description(&detail, now, cx))
             .child(self.activity_section(&detail, now, cx));
         scroller.child(content)

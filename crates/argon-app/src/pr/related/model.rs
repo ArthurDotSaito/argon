@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use argon_core::{PrRef, PullRequest};
-use gpui_kit::SharedString;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RelatedOrigin {
@@ -10,21 +9,16 @@ pub enum RelatedOrigin {
     Cited,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the related section and the link dialog")
-)]
 pub struct RelatedPr {
     pub pr: PullRequest,
     pub origin: RelatedOrigin,
     pub manual: bool,
 }
 
-#[expect(dead_code, reason = "read by the related section")]
 pub enum RelatedState {
     Loading,
     Ready(Vec<RelatedPr>),
-    Failed(SharedString),
+    Failed,
 }
 
 fn normalized(pr_ref: &PrRef) -> PrRef {
