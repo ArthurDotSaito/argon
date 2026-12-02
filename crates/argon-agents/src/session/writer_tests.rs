@@ -109,6 +109,7 @@ async fn findings_round_trip_with_ids() {
         title: "t".into(),
         body: "b".into(),
         suggestion: None,
+        target: None,
     };
     let first = writer
         .save_findings("s1", vec![finding.clone()])

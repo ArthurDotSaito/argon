@@ -165,6 +165,7 @@ pub(super) async fn launch(
             refresh_project: ctx.refresh_project,
             nonce: ctx.nonce.clone(),
             allowed_files: ctx.allowed_files.clone(),
+            members: ctx.members.clone(),
             writer: writer.clone(),
             stderr: Arc::clone(&tail),
         },
@@ -382,6 +383,7 @@ mod tests {
             permission_mode: PermissionMode::Supervised,
             kind: SessionKind::Review,
             base_sha: None,
+            members: Vec::new(),
         }
     }
 

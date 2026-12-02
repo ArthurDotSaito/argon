@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use argon_core::{FindingsParse, PermissionMode, PrKey, SessionKind, SummaryOutput};
+use argon_core::{
+    FindingsParse, PermissionMode, PrKey, PrRef, ReviewMember, SessionKind, SummaryOutput,
+};
 use argon_store::SessionStatus;
 use tokio::sync::{broadcast, watch};
 
@@ -66,6 +68,7 @@ pub(super) struct SharedConfig {
     pub refresh_project: bool,
     pub nonce: String,
     pub allowed_files: Vec<String>,
+    pub members: Vec<ReviewMember>,
     pub writer: SessionWriter,
     pub stderr: Arc<StderrTail>,
 }
@@ -128,6 +131,7 @@ impl Shared {
                 refresh_project: false,
                 nonce: String::new(),
                 allowed_files: Vec::new(),
+                members: Vec::new(),
                 writer,
                 stderr,
             },
@@ -351,6 +355,8 @@ impl Shared {
                 stop_reason,
                 &self.config.nonce,
                 &self.config.allowed_files,
+                &PrRef::new(&self.config.repo, self.config.number),
+                &self.config.members,
                 self.config.kind,
             );
             (outcome, state.output_recorded)

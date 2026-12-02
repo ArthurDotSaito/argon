@@ -86,6 +86,7 @@ fn config(
         refresh_project: false,
         nonce: NONCE.into(),
         allowed_files: vec!["src/lib.rs".into()],
+        members: Vec::new(),
         writer,
         stderr: Arc::default(),
     }

@@ -158,6 +158,7 @@ mod tests {
             title: " Usa UTC ".into(),
             body: "Compare no fuso da clínica.\n".into(),
             suggestion: suggestion.map(str::to_owned),
+            target: None,
         }
     }
 

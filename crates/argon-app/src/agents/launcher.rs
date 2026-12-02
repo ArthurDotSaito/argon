@@ -670,6 +670,7 @@ async fn start(request: &LaunchRequest, checkout: &Checkout) -> Result<AgentSess
         permission_mode: request.permission_mode,
         kind: request.kind(),
         base_sha: checkout.base_sha.clone(),
+        members: Vec::new(),
     };
     start_session(&request.spec, ctx, writer)
         .await

@@ -18,6 +18,7 @@ fn finding(title: &str, severity: Severity, side: Side) -> Finding {
         title: title.to_owned(),
         body: "corpo".to_owned(),
         suggestion: Some("let x = 1;".to_owned()),
+        target: None,
     }
 }
 

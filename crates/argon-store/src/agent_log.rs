@@ -38,6 +38,7 @@ fn finding_from_row(row: &Row<'_>) -> rusqlite::Result<StoredFinding> {
             title: row.get(6)?,
             body: row.get(7)?,
             suggestion: row.get(8)?,
+            target: None,
         },
         state: FindingState::parse(&state).ok_or_else(|| invalid(9, "state", &state))?,
     })

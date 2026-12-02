@@ -1,9 +1,11 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::fence::last_fenced_block;
-use crate::model::Side;
+use crate::model::{PrKey, Side};
+use crate::pr_refs::PrRef;
 
 const FINDINGS_INFO_PREFIX: &str = "argon-findings-";
 
@@ -49,6 +51,16 @@ pub struct Finding {
     pub title: String,
     pub body: String,
     pub suggestion: Option<String>,
+    pub target: Option<PrRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewMember {
+    pub pr: PrKey,
+    pub pr_ref: PrRef,
+    pub allowed_files: Vec<String>,
+    pub head_oid: Option<String>,
+    pub worktree: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -69,6 +81,8 @@ struct RawFinding {
     body: String,
     #[serde(default)]
     suggestion: Option<String>,
+    #[serde(default)]
+    pr: Option<String>,
 }
 
 impl TryFrom<RawFinding> for Finding {
@@ -88,6 +102,12 @@ impl TryFrom<RawFinding> for Finding {
         if raw.line == 0 {
             return Err("line must be 1 or greater".to_owned());
         }
+        let target = match raw.pr.as_deref().map(str::trim).filter(|pr| !pr.is_empty()) {
+            None => None,
+            Some(text) => {
+                Some(PrRef::parse_short(text).ok_or_else(|| format!("invalid pr `{text}`"))?)
+            }
+        };
         Ok(Finding {
             severity,
             file: raw.file,
@@ -96,6 +116,7 @@ impl TryFrom<RawFinding> for Finding {
             title: raw.title,
             body: raw.body,
             suggestion: raw.suggestion.filter(|code| !code.trim().is_empty()),
+            target,
         })
     }
 }
@@ -127,25 +148,58 @@ fn normalize_path(path: &str) -> String {
     normalized
 }
 
-pub fn filter_findings(parse: FindingsParse, allowed_files: &[String]) -> FindingsParse {
+fn normalized_set(files: &[String]) -> HashSet<String> {
+    files.iter().map(|file| normalize_path(file)).collect()
+}
+
+pub fn filter_findings(
+    parse: FindingsParse,
+    own: &[String],
+    own_ref: &PrRef,
+    members: &[ReviewMember],
+) -> FindingsParse {
     let FindingsParse {
         findings,
         mut skipped,
     } = parse;
-    let allowed: HashSet<String> = allowed_files
+    let own_allowed = normalized_set(own);
+    let member_allowed: Vec<(&PrRef, HashSet<String>)> = members
         .iter()
-        .map(|file| normalize_path(file))
+        .map(|member| (&member.pr_ref, normalized_set(&member.allowed_files)))
         .collect();
     let findings = findings
         .into_iter()
         .filter_map(|mut finding| {
+            let allowed = match finding.target.as_ref() {
+                None => &own_allowed,
+                Some(target) if target == own_ref => {
+                    finding.target = None;
+                    &own_allowed
+                }
+                Some(target) => {
+                    let member = member_allowed.iter().find(|(pr_ref, _)| *pr_ref == target);
+                    let Some((_, files)) = member else {
+                        skipped.push(format!(
+                            "finding `{}`: `{}#{}` is outside the joint review and is not part of the PR",
+                            finding.title, target.repo, target.number
+                        ));
+                        return None;
+                    };
+                    files
+                }
+            };
             let file = normalize_path(&finding.file);
             if allowed.contains(&file) {
                 finding.file = file;
                 Some(finding)
             } else {
+                let scope = finding
+                    .target
+                    .as_ref()
+                    .map(|target| format!(" for `{}#{}`", target.repo, target.number))
+                    .unwrap_or_default();
                 skipped.push(format!(
-                    "finding `{}`: file `{}` is not part of the PR",
+                    "finding `{}`{scope}: file `{}` is not part of the PR",
                     finding.title, finding.file
                 ));
                 None
@@ -162,6 +216,26 @@ mod tests {
     const NONCE: &str = "0123456789abcdef";
 
     const VALID_ITEM: &str = r#"{"severity":"high","file":"src/x.ts","line":60,"side":"LEFT","title":"Null deref","body":"Pode ser nulo","suggestion":"if (x) {}"}"#;
+
+    fn own_ref() -> PrRef {
+        PrRef::new("acme/api", 1)
+    }
+
+    fn member(repo: &str, number: u64, files: &[&str]) -> ReviewMember {
+        ReviewMember {
+            pr: PrKey::new("github.com", format!("PR_{number}")),
+            pr_ref: PrRef::new(repo, number),
+            allowed_files: files.iter().map(|file| (*file).to_owned()).collect(),
+            head_oid: None,
+            worktree: PathBuf::new(),
+        }
+    }
+
+    fn parsed_item(pr: &str, file: &str) -> FindingsParse {
+        let item =
+            format!(r#"{{"severity":"low","file":"{file}","line":1,"title":"T","body":"",{pr}}}"#);
+        parse_findings(&block(&format!("[{item}]")), NONCE).unwrap()
+    }
 
     fn block(json: &str) -> String {
         format!("```argon-findings-{NONCE}\n{json}\n```")
@@ -184,6 +258,7 @@ mod tests {
                 title: "Null deref".into(),
                 body: "Pode ser nulo".into(),
                 suggestion: Some("if (x) {}".into()),
+                target: None,
             }]
         );
     }
@@ -379,7 +454,7 @@ mod tests {
         let message = block(&format!("[{VALID_ITEM},{outside}]"));
         let parsed = parse_findings(&message, NONCE).unwrap();
 
-        let filtered = filter_findings(parsed, &["src/x.ts".to_owned()]);
+        let filtered = filter_findings(parsed, &["src/x.ts".to_owned()], &own_ref(), &[]);
 
         assert_eq!(filtered.findings.len(), 1);
         assert_eq!(filtered.findings[0].file, "src/x.ts");
@@ -398,7 +473,7 @@ mod tests {
         let parsed = parse_findings(&message, NONCE).unwrap();
         let allowed = ["src/x.ts".to_owned(), ".\\src/dir/y.ts".to_owned()];
 
-        let filtered = filter_findings(parsed, &allowed);
+        let filtered = filter_findings(parsed, &allowed, &own_ref(), &[]);
 
         let files: Vec<&str> = filtered.findings.iter().map(|f| f.file.as_str()).collect();
         assert_eq!(files, ["src/x.ts", "src/dir/y.ts"]);
@@ -410,7 +485,7 @@ mod tests {
         let item = r#"{"severity":"low","file":"../src/x.ts","line":1,"title":"A","body":""}"#;
         let parsed = parse_findings(&block(&format!("[{item}]")), NONCE).unwrap();
 
-        let filtered = filter_findings(parsed, &["src/x.ts".to_owned()]);
+        let filtered = filter_findings(parsed, &["src/x.ts".to_owned()], &own_ref(), &[]);
 
         assert!(filtered.findings.is_empty());
     }
@@ -422,8 +497,102 @@ mod tests {
             skipped: vec!["item 1: unknown severity `x`".to_owned()],
         };
 
-        let filtered = filter_findings(parse, &[]);
+        let filtered = filter_findings(parse, &[], &own_ref(), &[]);
 
         assert_eq!(filtered.skipped, ["item 1: unknown severity `x`"]);
+    }
+
+    #[test]
+    fn missing_null_or_empty_pr_means_origin() {
+        for pr in [r#""x":0"#, r#""pr":null"#, r#""pr":"""#, r#""pr":"  ""#] {
+            let parsed = parsed_item(pr, "a.rs");
+            assert!(parsed.skipped.is_empty(), "{pr}");
+            assert_eq!(parsed.findings[0].target, None, "{pr}");
+        }
+    }
+
+    #[test]
+    fn parses_pr_target_with_spaces_and_uppercase() {
+        let parsed = parsed_item(r#""pr":" Acme/Web#7 ""#, "a.rs");
+
+        assert_eq!(parsed.findings[0].target, Some(PrRef::new("acme/web", 7)));
+    }
+
+    #[test]
+    fn invalid_pr_skips_the_item_with_a_reason() {
+        let parsed = parsed_item(r#""pr":"web#7""#, "a.rs");
+
+        assert!(parsed.findings.is_empty());
+        assert_eq!(parsed.skipped.len(), 1);
+        assert!(parsed.skipped[0].starts_with("item 1:"));
+        assert!(parsed.skipped[0].contains("web#7"));
+    }
+
+    #[test]
+    fn filter_normalizes_pr_equal_to_origin_to_none() {
+        let parsed = parsed_item(r#""pr":"ACME/api#1""#, "a.rs");
+
+        let filtered = filter_findings(parsed, &["a.rs".to_owned()], &own_ref(), &[]);
+
+        assert_eq!(filtered.findings.len(), 1);
+        assert_eq!(filtered.findings[0].target, None);
+    }
+
+    #[test]
+    fn filter_routes_finding_to_the_member_files() {
+        let members = [member("acme/web", 7, &["web/a.ts"])];
+        let parsed = parsed_item(r#""pr":"Acme/Web#7""#, "web/a.ts");
+
+        let filtered = filter_findings(parsed, &["api/x.rs".to_owned()], &own_ref(), &members);
+
+        assert!(filtered.skipped.is_empty());
+        assert_eq!(filtered.findings[0].target, Some(PrRef::new("acme/web", 7)));
+    }
+
+    #[test]
+    fn filter_rejects_member_file_attributed_to_origin() {
+        let members = [member("acme/web", 7, &["web/a.ts"])];
+        let parsed = parsed_item(r#""x":0"#, "web/a.ts");
+
+        let filtered = filter_findings(parsed, &["api/x.rs".to_owned()], &own_ref(), &members);
+
+        assert!(filtered.findings.is_empty());
+        assert_eq!(filtered.skipped.len(), 1);
+    }
+
+    #[test]
+    fn filter_rejects_origin_file_attributed_to_a_member() {
+        let members = [member("acme/web", 7, &["web/a.ts"])];
+        let parsed = parsed_item(r#""pr":"acme/web#7""#, "api/x.rs");
+
+        let filtered = filter_findings(parsed, &["api/x.rs".to_owned()], &own_ref(), &members);
+
+        assert!(filtered.findings.is_empty());
+        assert_eq!(filtered.skipped.len(), 1);
+    }
+
+    #[test]
+    fn filter_skips_unknown_pr_as_outside_the_joint_review() {
+        let members = [member("acme/web", 7, &["a.rs"])];
+        let parsed = parsed_item(r#""pr":"acme/web#8""#, "a.rs");
+
+        let filtered = filter_findings(parsed, &["a.rs".to_owned()], &own_ref(), &members);
+
+        assert!(filtered.findings.is_empty());
+        assert!(
+            filtered.skipped[0].ends_with("is outside the joint review and is not part of the PR")
+        );
+    }
+
+    #[test]
+    fn filter_without_members_skips_pr_other_than_origin() {
+        let parsed = parsed_item(r#""pr":"acme/web#7""#, "a.rs");
+
+        let filtered = filter_findings(parsed, &["a.rs".to_owned()], &own_ref(), &[]);
+
+        assert!(filtered.findings.is_empty());
+        assert!(
+            filtered.skipped[0].ends_with("is outside the joint review and is not part of the PR")
+        );
     }
 }

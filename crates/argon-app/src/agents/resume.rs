@@ -47,6 +47,7 @@ fn session_context(row: &SessionRow, worktree: PathBuf) -> SessionContext {
         permission_mode: PermissionMode::parse(&row.permission_mode).unwrap_or_default(),
         kind: row.kind,
         base_sha: row.base_sha.clone(),
+        members: Vec::new(),
     }
 }
 

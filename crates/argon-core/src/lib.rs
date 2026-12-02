@@ -30,7 +30,7 @@ pub use config::{
 };
 pub use diff::{DiffError, DiffLine, Hunk, LineKind, SplitRow, anchor, parse_patch, split_rows};
 pub use findings::{
-    Finding, FindingsError, FindingsParse, Severity, filter_findings, parse_findings,
+    Finding, FindingsError, FindingsParse, ReviewMember, Severity, filter_findings, parse_findings,
 };
 pub use mention::{is_mention_candidate, mentions_login};
 pub use model::{

@@ -651,6 +651,7 @@ fn fake_run(dir: &Path, mode: &str, shared: &Arc<Shared>, tail: Arc<StderrTail>)
             permission_mode: PermissionMode::Supervised,
             kind: SessionKind::Review,
             base_sha: None,
+            members: Vec::new(),
         },
         load: None,
         options: SessionOptions::default(),
