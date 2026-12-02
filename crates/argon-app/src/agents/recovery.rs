@@ -42,10 +42,15 @@ fn stale_sessions(store: &Store, before: DateTime<Utc>) -> argon_store::Result<V
                     .session(&session_id)?
                     .map(|row| row.related_worktrees)
                     .unwrap_or_default();
+                let members = store
+                    .session_members(&session_id)?
+                    .into_iter()
+                    .map(|member| member.worktree);
                 Ok(StaleSession {
                     session_id,
                     paths: std::iter::once(path)
                         .chain(related)
+                        .chain(members)
                         .filter(|path| !is_snapshot_path(path))
                         .collect(),
                     archive,
@@ -232,6 +237,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stale_sessions_include_the_member_worktrees() {
+        let mut store = finished_store(Vec::new());
+        store
+            .save_session_members(
+                "s1",
+                &[argon_core::ReviewMember {
+                    pr: argon_core::PrKey::new("github.com", "PR_2"),
+                    pr_ref: argon_core::PrRef::new("acme/web", 2),
+                    allowed_files: Vec::new(),
+                    head_oid: None,
+                    worktree: PathBuf::from(r"C:\wt\member-2"),
+                }],
+            )
+            .unwrap();
+        let stale = stale_sessions(&store, Utc::now() + TimeDelta::days(1)).unwrap();
+        assert_eq!(
+            stale[0].paths,
+            [
+                PathBuf::from(r"C:\wt\pr-1"),
+                PathBuf::from(r"C:\wt\member-2")
+            ]
+        );
+    }
     #[test]
     fn cleaning_finished_sessions_never_touches_a_local_folder() {
         let related = PathBuf::from(r"C:\wt\rel-a");

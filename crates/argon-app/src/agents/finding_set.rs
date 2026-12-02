@@ -243,6 +243,7 @@ mod tests {
             session_id: "s".into(),
             finding: finding(Severity::High, None),
             state: FindingState::Added,
+            target_pr_id: None,
         }]);
         set.insert_saved(&[SavedFinding {
             id: 9,
