@@ -269,6 +269,6 @@ fn a_profile_on_the_embedded_review_lands_before_the_answer_instructions() {
     let resolved = resolve_template(&own, &[base]).unwrap();
 
     let text = resolved.body.find("Watch the migrations.").unwrap();
-    let answer = resolved.body.find("Read the diff with").unwrap();
+    let answer = resolved.body.find("ndk:deep-reviewer").unwrap();
     assert!(text < answer);
 }

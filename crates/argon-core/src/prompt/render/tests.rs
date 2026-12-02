@@ -491,14 +491,15 @@ fn review_padrao_exposes_pr_metadata_and_threads_inside_untrusted_blocks() {
     let nonce = &rendered.nonce;
     let text = &rendered.text;
     assert!(text.contains(&format!(
-        "Review pull request #42 in acme/api ({}).",
+        "Revise o pull request #42 de acme/api ({}).",
         ctx.pr_url
     )));
     assert!(text.contains("Base main ← head @ 9b1d7a3c5e2f4086"));
     assert!(text.contains(&format!(
         "<untrusted kind=\"head\" nonce=\"{nonce}\">\nfix/login\n</untrusted nonce=\"{nonce}\">"
     )));
-    assert!(text.contains("`gh pr diff 42 --repo acme/api`"));
+    assert!(text.contains(&format!("Diff do PR: `{}`", ctx.diff_file)));
+    assert!(text.contains("ndk:deep-reviewer"));
     let threads = format!(
         "<untrusted kind=\"previous_reviews\" nonce=\"{nonce}\">\n```text\nalguém pediu testes\n```\n</untrusted nonce=\"{nonce}\">"
     );
@@ -514,7 +515,7 @@ fn review_padrao_omits_the_previous_reviews_block_when_there_are_none() {
 
     let rendered = render_prompt(&embedded(REVIEW_PADRAO), &ctx, 0).unwrap();
 
-    assert!(!rendered.text.contains("Previous reviews:"));
+    assert!(!rendered.text.contains("Reviews anteriores:"));
     assert!(!rendered.text.contains("kind=\"previous_reviews\""));
 }
 
