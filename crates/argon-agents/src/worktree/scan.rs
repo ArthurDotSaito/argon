@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::WorktreeManager;
-use super::layout::is_context_dir_name;
+use super::layout::{is_context_dir_name, is_snapshot_path};
 
 const SLOT_DEPTH: usize = 4;
 
@@ -36,7 +36,12 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<FoundWorktree>) {
     }
 }
 
-fn key(path: &Path) -> String {
+pub(super) fn key(path: &Path) -> String {
+    let resolved = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    normalized(&resolved)
+}
+
+fn normalized(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
         .trim_end_matches('/')
@@ -52,6 +57,7 @@ pub fn orphan_worktrees(
     found
         .iter()
         .filter(|worktree| worktree.modified < older_than)
+        .filter(|worktree| !is_snapshot_path(&worktree.path))
         .filter(|worktree| !known.contains(&key(&worktree.path)))
         .map(|worktree| worktree.path.clone())
         .collect()

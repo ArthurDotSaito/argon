@@ -181,9 +181,12 @@ pub struct ReviewCfg {
     pub repo_templates: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub repo_related: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub repo_consumers: BTreeMap<String, Vec<String>>,
 }
 
 pub const MAX_RELATED_REPOS: usize = 8;
+pub const MAX_CONSUMER_REPOS: usize = 64;
 
 impl Default for ReviewCfg {
     fn default() -> Self {
@@ -197,6 +200,7 @@ impl Default for ReviewCfg {
             include_ci_failures: false,
             repo_templates: BTreeMap::new(),
             repo_related: BTreeMap::new(),
+            repo_consumers: BTreeMap::new(),
         }
     }
 }
@@ -222,6 +226,12 @@ impl ReviewCfg {
 
     pub fn related_repos(&self, host: &str, repo: &str) -> &[String] {
         self.repo_related
+            .get(&repo_key(host, repo))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn consumer_repos(&self, host: &str, repo: &str) -> &[String] {
+        self.repo_consumers
             .get(&repo_key(host, repo))
             .map_or(&[], Vec::as_slice)
     }
@@ -416,6 +426,10 @@ mod tests {
                     "github.com/acme/api".into(),
                     vec!["acme/contracts".into(), "acme/web".into()],
                 )]),
+                repo_consumers: BTreeMap::from([(
+                    "github.com/acme/contracts".into(),
+                    vec!["acme/api".into()],
+                )]),
             },
             appearance: AppearanceCfg {
                 theme: ThemeChoice::System,
@@ -585,6 +599,34 @@ mod tests {
         );
         let written = toml::to_string_pretty(&parsed).unwrap();
         assert!(written.contains("repo_related"), "{written}");
+    }
+
+    #[test]
+    fn repo_consumers_is_omitted_when_empty_and_read_back_when_set() {
+        let text = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(!text.contains("repo_consumers"), "{text}");
+        let text = "[review.repo_consumers]
+\"github.com/acme/sdk\" = [\"acme/api\", \"acme/web\"]
+";
+        let parsed: Config = toml::from_str(text).unwrap();
+        assert_eq!(
+            parsed.review.consumer_repos("github.com", "acme/sdk"),
+            ["acme/api", "acme/web"]
+        );
+        assert!(
+            parsed
+                .review
+                .consumer_repos("github.com", "acme/api")
+                .is_empty()
+        );
+        assert!(
+            parsed
+                .review
+                .related_repos("github.com", "acme/sdk")
+                .is_empty()
+        );
+        let written = toml::to_string_pretty(&parsed).unwrap();
+        assert!(written.contains("repo_consumers"), "{written}");
     }
 
     #[test]

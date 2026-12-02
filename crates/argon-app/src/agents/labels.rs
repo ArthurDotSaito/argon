@@ -64,6 +64,12 @@ pub const DIFF_IN_WORKTREE: &str = "O agente vai ler o diff no worktree (git dif
 pub const LOADING_CI: &str = "buscando falhas de CI…";
 pub const PREPARING_WORKTREE: &str = "preparando worktree…";
 pub const STARTING_AGENT: &str = "iniciando o agente…";
+pub const SNAPSHOT_TIMED_OUT: &str = "tempo esgotado";
+pub const SNAPSHOT_FAILED: &str = "a busca falhou";
+
+pub fn fetching_related(done: usize, total: usize) -> String {
+    format!("Buscando repos relacionados ({done}/{total})…")
+}
 pub const PICK_AGENT: &str = "escolha um agente disponível";
 pub const START: &str = "Iniciar review";
 pub const START_PLAN: &str = "Iniciar plano";

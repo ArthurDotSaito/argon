@@ -7,6 +7,7 @@ use super::error::{Result, WorktreeError};
 use super::layout::{WorktreeKind, admin_dir_from_gitfile, worktree_dir_name};
 
 const SESSION_MARKER: &str = "argon-session";
+const READY_MARKER: &str = "argon-snapshot-ready";
 const MAX_SLOT_ATTEMPTS: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,6 +63,23 @@ pub(super) async fn claim(worktree: &Path, session: &str) -> Result<()> {
         .ok_or_else(|| WorktreeError::InvalidWorktree(worktree.to_path_buf()))?;
     tokio::fs::write(admin_dir.join(SESSION_MARKER), session).await?;
     Ok(())
+}
+
+pub(super) async fn mark_ready(worktree: &Path) -> Result<()> {
+    let admin_dir = registered_admin_dir(worktree)
+        .await
+        .ok_or_else(|| WorktreeError::InvalidWorktree(worktree.to_path_buf()))?;
+    tokio::fs::write(admin_dir.join(READY_MARKER), "").await?;
+    Ok(())
+}
+
+pub(super) async fn is_ready(worktree: &Path) -> bool {
+    match registered_admin_dir(worktree).await {
+        Some(admin_dir) => tokio::fs::try_exists(admin_dir.join(READY_MARKER))
+            .await
+            .unwrap_or(false),
+        None => false,
+    }
 }
 
 async fn registered_admin_dir(worktree: &Path) -> Option<PathBuf> {

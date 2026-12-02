@@ -1,7 +1,7 @@
 use argon_core::{
-    AgentCfg, AgentKind, PermissionMode, PromptError, PromptTemplate, RelatedRepo, RenderedPrompt,
-    SessionKind, TemplateKind, render_plan_prompt, render_prompt, render_summary_prompt, repo_key,
-    resolve_template,
+    AgentCfg, AgentKind, PermissionMode, PromptContext, PromptError, PromptTemplate, RelatedRepo,
+    RenderedPrompt, SessionKind, TemplateKind, render_plan_prompt, render_prompt,
+    render_summary_prompt, repo_key, resolve_template,
 };
 use argon_store::ProjectOverview;
 use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
@@ -9,8 +9,8 @@ use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
 use super::{Gathering, Load, Preview, StartDialog};
 use crate::agents::choice::Choice;
 use crate::agents::context::{
-    ContextOptions, ReviewPaths, SummaryGathering, diff_inline, plan_context, planned_related,
-    preview_context, prompt_context,
+    ContextOptions, ReviewPaths, SummaryGathering, diff_inline, pending_related, plan_context,
+    planned_related, preview_context, prompt_context, review_related,
 };
 use crate::agents::detection::{
     AgentOption, default_agent, default_model, default_template, model_choices,
@@ -316,7 +316,7 @@ impl StartDialog {
         })
     }
 
-    fn review_paths(&self, cx: &Context<Self>) -> ReviewPaths {
+    pub(super) fn review_paths(&self, cx: &Context<Self>) -> ReviewPaths {
         let (Some(sessions), Ok(session)) = (Self::sessions(cx), &self.session_id) else {
             return ReviewPaths::pending();
         };
@@ -369,9 +369,16 @@ impl StartDialog {
                 };
                 let max_diff_chars = self.config.review.max_diff_chars;
                 let paths = self.review_paths(cx);
+                let related = pending_related(&review_related(
+                    &self.config.review,
+                    self.subject.host(),
+                    self.subject.repo(),
+                ));
                 cx.background_spawn(async move {
-                    let ctx =
-                        prompt_context(&gathered, ci.as_deref(), options, max_diff_chars, &paths);
+                    let ctx = PromptContext {
+                        related,
+                        ..prompt_context(&gathered, ci.as_deref(), options, max_diff_chars, &paths)
+                    };
                     let inline = diff_inline(&ctx.diff, max_diff_chars);
                     let rendered = render_prompt(&template, &ctx, max_diff_chars)
                         .map_err(|error| render_error(&error));

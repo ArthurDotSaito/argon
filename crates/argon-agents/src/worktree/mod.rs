@@ -5,11 +5,13 @@ mod invocation;
 mod layout;
 mod mirror;
 mod scan;
+mod snapshot;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use argon_core::Paths;
 
@@ -17,12 +19,14 @@ use checkout::Slot;
 pub use error::{Result, WorktreeError};
 use invocation::{FETCH_TIMEOUT, Invocation, WORKTREE_TIMEOUT};
 pub(crate) use layout::is_related_dir_name;
+pub use layout::is_snapshot_path;
 use layout::{
     DEFAULT_REF, RepoRef, WorktreeKind, context_dir_name, is_commit_sha, is_direct_context_child,
     is_fetchable_branch, mirror_dir, mirror_from_gitfile, pr_ref, session_prefix, validate_host,
     worktree_dir_name, worktree_parent,
 };
 pub use scan::{FoundWorktree, orphan_worktrees};
+pub use snapshot::{Snapshot, stale_snapshots};
 
 type RepoLock = Arc<tokio::sync::Mutex<()>>;
 
@@ -47,6 +51,7 @@ pub struct WorktreeManager {
     worktrees_dir: PathBuf,
     sessions_dir: PathBuf,
     locks: Arc<Mutex<HashMap<String, RepoLock>>>,
+    recent_snapshots: Arc<Mutex<HashMap<PathBuf, Instant>>>,
 }
 
 impl WorktreeManager {
@@ -56,6 +61,7 @@ impl WorktreeManager {
             worktrees_dir: paths.worktrees_dir(),
             sessions_dir: paths.sessions_dir(),
             locks: Arc::default(),
+            recent_snapshots: Arc::default(),
         }
     }
 
@@ -234,6 +240,9 @@ impl WorktreeManager {
     }
 
     pub async fn discard(&self, path: &Path) -> Result<()> {
+        if is_snapshot_path(path) {
+            return Ok(());
+        }
         match self.remove(path).await {
             Err(WorktreeError::InvalidWorktree(_)) => {
                 let partial = canonical_within(&self.worktrees_dir, path)?;
@@ -245,6 +254,17 @@ impl WorktreeManager {
     }
 
     pub async fn remove(&self, path: &Path) -> Result<()> {
+        if is_snapshot_path(path) {
+            return Ok(());
+        }
+        self.remove_checkout(path).await
+    }
+
+    async fn remove_checkout(&self, path: &Path) -> Result<()> {
+        self.remove_checkout_with(path, true).await
+    }
+
+    async fn remove_checkout_with(&self, path: &Path, take_lock: bool) -> Result<()> {
         if !tokio::fs::try_exists(path).await? {
             return Ok(());
         }
@@ -272,7 +292,11 @@ impl WorktreeManager {
         };
 
         let lock = self.lock_for(&mirror);
-        let _guard = lock.lock().await;
+        let _guard = if take_lock {
+            Some(lock.lock().await)
+        } else {
+            None
+        };
         unregister(&mirror, &worktree).await
     }
 
@@ -379,11 +403,19 @@ async fn prune(mirror: &Path) -> Result<()> {
 
 async fn unregister(mirror: &Path, worktree: &Path) -> Result<()> {
     Invocation::git(mirror)
-        .args(["worktree", "remove", "--force"])
+        .args(["worktree", "remove", "--force", "--force"])
         .arg(worktree)
         .run(WORKTREE_TIMEOUT)
         .await?;
     prune(mirror).await
+}
+
+async fn unlock(mirror: &Path, worktree: &Path) {
+    let _ = Invocation::git(mirror)
+        .args(["worktree", "unlock"])
+        .arg(worktree)
+        .run(WORKTREE_TIMEOUT)
+        .await;
 }
 
 async fn add_worktree(mirror: &Path, host: &str, target: &Path, reference: &str) -> Result<()> {
@@ -395,7 +427,10 @@ async fn add_worktree(mirror: &Path, host: &str, target: &Path, reference: &str)
             .run(WORKTREE_TIMEOUT)
     };
     match attempt().await {
-        Err(WorktreeError::Git { stderr, .. }) if stderr.contains("already registered") => {
+        Err(WorktreeError::Git { stderr, .. })
+            if stderr.contains("already registered") || stderr.contains("locked") =>
+        {
+            unlock(mirror, target).await;
             prune(mirror).await?;
             attempt().await.map(drop)
         }
@@ -499,6 +534,32 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(context_gone);
         assert!(other_result.is_err() && other_kept);
+    }
+
+    #[tokio::test]
+    async fn removing_or_discarding_a_shared_snapshot_leaves_it_in_place() {
+        let dir = std::env::temp_dir().join(format!("argon-snapshot-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manager = WorktreeManager::new(&Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+        });
+        let parent = dir.join("data/worktrees/github.com/o/r");
+        let snapshot = parent.join("rel-sha-ef2d37d3a1b2");
+        let session_slot = parent.join("rel-0190a3b27c11");
+        for folder in [&snapshot, &session_slot] {
+            std::fs::create_dir_all(folder.join("src")).unwrap();
+        }
+
+        manager.remove(&snapshot).await.unwrap();
+        manager.discard(&snapshot).await.unwrap();
+        let discarded = manager.discard(&session_slot).await;
+
+        let snapshot_kept = snapshot.join("src").exists();
+        let slot_gone = !session_slot.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(snapshot_kept);
+        assert!(discarded.is_ok() && slot_gone);
     }
 
     #[test]

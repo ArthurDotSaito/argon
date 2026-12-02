@@ -25,7 +25,7 @@ use crate::services::{AppServices, Services, flatten};
 pub use plans::PlanBusy;
 use plans::PlanDrafts;
 use summaries::SummaryState;
-pub use summaries::{is_in_related, related_label};
+pub use summaries::{is_in_related, related_entry_label, snapshot_short_sha};
 
 #[derive(Debug, Clone)]
 pub struct SessionInfo {

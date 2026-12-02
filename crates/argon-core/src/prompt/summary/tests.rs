@@ -14,6 +14,8 @@ fn related_ok() -> RelatedRepo {
         branch: "main".into(),
         error: None,
         local: false,
+        sha: None,
+        fetched_at: None,
     }
 }
 
@@ -24,6 +26,8 @@ fn related_failed() -> RelatedRepo {
         branch: "main".into(),
         error: Some("repositório não encontrado\ntoken=supersecretvalue".into()),
         local: false,
+        sha: None,
+        fetched_at: None,
     }
 }
 
@@ -34,6 +38,8 @@ fn related_local() -> RelatedRepo {
         branch: String::new(),
         error: None,
         local: true,
+        sha: None,
+        fetched_at: None,
     }
 }
 
@@ -142,6 +148,23 @@ fn a_missing_local_folder_is_unavailable_with_its_reason() {
     assert_eq!(
         rendered.text,
         "- `pacientes-api`: indisponível (a pasta não existe mais)"
+    );
+}
+
+#[test]
+fn related_with_a_commit_shows_it_shortened_and_the_fetch_time() {
+    let mut ctx = context();
+    ctx.related = vec![RelatedRepo {
+        sha: Some("ef2d37d3a1b2c3d4".into()),
+        fetched_at: Some("14:02".into()),
+        ..related_ok()
+    }];
+
+    let rendered = render_fixed(&template("{{related}}"), &ctx);
+
+    assert_eq!(
+        rendered.text,
+        "- `acme/notificacoes-worker` (branch `main` @ `ef2d37d` · buscado 14:02): `C:\\wt\\rel-1234`"
     );
 }
 
@@ -366,6 +389,7 @@ fn summary_variables_do_not_render_in_a_review_template() {
         diff: String::new(),
         diff_file: String::new(),
         before_dir: String::new(),
+        related: Vec::new(),
         files: Vec::new(),
         file_stats: Vec::new(),
         previous_reviews: String::new(),
@@ -373,7 +397,7 @@ fn summary_variables_do_not_render_in_a_review_template() {
     };
 
     assert!(matches!(
-        render_prompt(&template("{{related}}"), &review, 0),
+        render_prompt(&template("{{project_overview}}"), &review, 0),
         Err(PromptError::UnknownVariable { .. })
     ));
 }

@@ -73,6 +73,8 @@ pub(super) enum WorktreeKind {
 
 const RELATED_DIR_PREFIX: &str = "rel";
 const CONTEXT_DIR_MARKER: &str = "ctx";
+const SNAPSHOT_MARKER: &str = "sha";
+const SNAPSHOT_SHA_LEN: usize = 12;
 const MIN_SHA_LEN: usize = 7;
 const MAX_SHA_LEN: usize = 64;
 
@@ -102,6 +104,34 @@ pub(super) fn is_context_dir_name(name: &str) -> bool {
         .and_then(|rest| rest.strip_prefix(CONTEXT_DIR_MARKER))
         .and_then(|rest| rest.strip_prefix('-'))
         .is_some_and(|rest| !rest.is_empty())
+}
+
+pub(super) fn snapshot_dir_name(sha: &str) -> Option<String> {
+    (is_commit_sha(sha) && sha.len() >= SNAPSHOT_SHA_LEN).then(|| {
+        format!(
+            "{RELATED_DIR_PREFIX}-{SNAPSHOT_MARKER}-{}",
+            sha[..SNAPSHOT_SHA_LEN].to_ascii_lowercase()
+        )
+    })
+}
+
+pub(crate) fn is_snapshot_dir_name(name: &str) -> bool {
+    name.strip_prefix(RELATED_DIR_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_prefix(SNAPSHOT_MARKER))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|sha| {
+            sha.len() == SNAPSHOT_SHA_LEN
+                && sha
+                    .chars()
+                    .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch))
+        })
+}
+
+pub fn is_snapshot_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_snapshot_dir_name)
 }
 
 pub(super) fn is_commit_sha(sha: &str) -> bool {
@@ -504,6 +534,38 @@ mod tests {
             worktree_dir_name(WorktreeKind::Related, None, "0190a3b2-7c1", Some("a1f0")),
             "rel-0190a3b2-7c1-a1f0"
         );
+    }
+
+    #[test]
+    fn snapshot_dir_names_use_the_first_twelve_hex_chars_and_read_as_related() {
+        let sha = "EF2D37D3A1B2c3d4e5f60718293a4b5c6d7e8f90";
+        let name = snapshot_dir_name(sha).unwrap();
+        assert_eq!(name, "rel-sha-ef2d37d3a1b2");
+        assert!(is_related_dir_name(&name));
+        assert!(is_snapshot_dir_name(&name));
+        assert!(snapshot_dir_name("ef2d37d").is_none());
+        assert!(snapshot_dir_name("../../etc/passwd/not-a-sha-at-all").is_none());
+    }
+
+    #[test]
+    fn only_exact_snapshot_names_are_snapshots() {
+        for name in ["rel-sha-ef2d37d3a1b2", "rel-sha-000000000000"] {
+            assert!(is_snapshot_dir_name(name), "{name}");
+        }
+        for name in [
+            "rel-0190a3b27c11",
+            "rel-ctx-0190a3b27c11",
+            "rel-sha-ef2d37d3a1b",
+            "rel-sha-ef2d37d3a1b2f",
+            "rel-sha-EF2D37D3A1B2",
+            "rel-sha-ef2d37d3a1bg",
+            "pr-1-ef2d37d3a1b2",
+            "sha-ef2d37d3a1b2",
+        ] {
+            assert!(!is_snapshot_dir_name(name), "{name}");
+        }
+        assert!(is_snapshot_path(Path::new("wt/o/r/rel-sha-ef2d37d3a1b2")));
+        assert!(!is_snapshot_path(Path::new("wt/o/r/pr-1-ef2d37d3a1b2")));
     }
 
     #[test]

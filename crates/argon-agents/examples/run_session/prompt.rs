@@ -94,6 +94,7 @@ pub fn render(
         diff: unified_diff(files),
         diff_file: String::new(),
         before_dir: String::new(),
+        related: Vec::new(),
         files: files.iter().map(|file| file.path.clone()).collect(),
         file_stats: files
             .iter()

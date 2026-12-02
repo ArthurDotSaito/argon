@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use argon_agents::{AgentEvent, WorktreeManager, orphan_worktrees};
+use argon_agents::{
+    AgentEvent, WorktreeManager, is_snapshot_path, orphan_worktrees, stale_snapshots,
+};
 use argon_store::{SessionStatus, StaleWorktree, Store};
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{App, AsyncApp, Entity};
@@ -23,6 +25,7 @@ struct StaleSession {
 struct Recovered {
     stale: Vec<StaleSession>,
     known: Vec<PathBuf>,
+    referenced: Vec<PathBuf>,
 }
 
 fn stale_sessions(store: &Store, before: DateTime<Utc>) -> argon_store::Result<Vec<StaleSession>> {
@@ -41,7 +44,10 @@ fn stale_sessions(store: &Store, before: DateTime<Utc>) -> argon_store::Result<V
                     .unwrap_or_default();
                 Ok(StaleSession {
                     session_id,
-                    paths: std::iter::once(path).chain(related).collect(),
+                    paths: std::iter::once(path)
+                        .chain(related)
+                        .filter(|path| !is_snapshot_path(path))
+                        .collect(),
                     archive,
                 })
             },
@@ -57,6 +63,7 @@ fn recover_store(store: &mut Store) -> argon_store::Result<Recovered> {
     Ok(Recovered {
         stale: stale_sessions(store, Utc::now() - STALE_AFTER)?,
         known: store.worktree_paths()?,
+        referenced: store.unarchived_related_worktrees()?,
     })
 }
 
@@ -99,7 +106,12 @@ async fn remove_stale(worktrees: &WorktreeManager, store: &StoreHandle, stale: V
     }
 }
 
-async fn remove_orphans(worktrees: &WorktreeManager, known: Vec<PathBuf>, started: SystemTime) {
+async fn remove_orphans(
+    worktrees: &WorktreeManager,
+    known: Vec<PathBuf>,
+    referenced: Vec<PathBuf>,
+    started: SystemTime,
+) {
     let scanner = worktrees.clone();
     let scanned = tokio::task::spawn_blocking(move || {
         let mut found = scanner.scan();
@@ -119,6 +131,9 @@ async fn remove_orphans(worktrees: &WorktreeManager, known: Vec<PathBuf>, starte
             Err(error) => tracing::warn!(path = %path.display(), %error, "failed to remove orphan"),
         }
     }
+    worktrees
+        .remove_snapshots(&stale_snapshots(&found, &referenced, started))
+        .await;
 }
 
 fn reload_catalog(cx: &AsyncApp) {
@@ -146,7 +161,7 @@ impl AgentSessions {
             reload_catalog(cx);
             let job = async move {
                 remove_stale(&worktrees, &store, recovered.stale).await;
-                remove_orphans(&worktrees, recovered.known, started).await;
+                remove_orphans(&worktrees, recovered.known, recovered.referenced, started).await;
             };
             _ = services.spawn_runtime(job).await;
             reload_catalog(cx);

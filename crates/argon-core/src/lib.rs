@@ -24,9 +24,9 @@ pub use arch::{
     is_repo_full_name, parse_arch, parse_touched,
 };
 pub use config::{
-    AgentCfg, AgentKind, AppearanceCfg, Config, ConfigError, Density, MAX_RELATED_REPOS,
-    NotificationsCfg, OrgsCfg, PanelState, PermissionMode, ReviewCfg, SyncCfg, ThemeChoice,
-    repo_key,
+    AgentCfg, AgentKind, AppearanceCfg, Config, ConfigError, Density, MAX_CONSUMER_REPOS,
+    MAX_RELATED_REPOS, NotificationsCfg, OrgsCfg, PanelState, PermissionMode, ReviewCfg, SyncCfg,
+    ThemeChoice, repo_key,
 };
 pub use diff::{DiffError, DiffLine, Hunk, LineKind, SplitRow, anchor, parse_patch, split_rows};
 pub use findings::{

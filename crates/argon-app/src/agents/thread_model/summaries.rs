@@ -169,6 +169,25 @@ impl ThreadModel {
     }
 }
 
+const SNAPSHOT_FOLDER_PREFIX: &str = "rel-sha-";
+const SHORT_SHA_LEN: usize = 7;
+
+pub fn snapshot_short_sha(path: &Path) -> Option<String> {
+    if !argon_agents::is_snapshot_path(path) {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?;
+    let sha = name.strip_prefix(SNAPSHOT_FOLDER_PREFIX)?;
+    Some(sha.chars().take(SHORT_SHA_LEN).collect())
+}
+
+pub fn related_entry_label(path: &Path) -> String {
+    match snapshot_short_sha(path) {
+        Some(sha) => format!("{} @ {sha}", related_label(path)),
+        None => related_label(path),
+    }
+}
+
 pub fn related_label(path: &Path) -> String {
     let folder = path.file_name().map(|name| name.to_string_lossy());
     let repo = path.parent().and_then(|parent| {

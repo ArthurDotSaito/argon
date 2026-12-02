@@ -87,6 +87,15 @@ pub fn sample_context() -> PromptContext {
         diff: "diff --git a/src/appointments.ts b/src/appointments.ts\n--- a/src/appointments.ts\n+++ b/src/appointments.ts\n@@ -10,3 +10,5 @@\n-  return db.all();\n+  const page = await db.page(cursor, limit);\n+  return page;\n".into(),
         diff_file: ReviewPaths::pending().diff_file,
         before_dir: ReviewPaths::pending().before_dir,
+        related: vec![RelatedRepo {
+            repo: "exemplo/notificacoes-worker".into(),
+            path: Some("/wt/notificacoes-worker/rel-sha-1a2b3c4d5e6f".into()),
+            branch: "main".into(),
+            error: None,
+            local: false,
+            sha: Some("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into()),
+            fetched_at: Some("14:02".into()),
+        }],
         files: vec!["src/appointments.ts".into(), "src/db.ts".into()],
         file_stats: vec![
             ("src/appointments.ts".into(), 2, 1),
@@ -136,6 +145,8 @@ fn sample_summary_context() -> SummaryContext {
                 branch: "main".into(),
                 error: None,
                 local: false,
+                sha: None,
+                fetched_at: None,
             },
             RelatedRepo {
                 repo: "exemplo/faturamento-api".into(),
@@ -143,6 +154,8 @@ fn sample_summary_context() -> SummaryContext {
                 branch: "main".into(),
                 error: Some("repositório não encontrado".into()),
                 local: false,
+                sha: None,
+                fetched_at: None,
             },
         ],
         project_overview: None,

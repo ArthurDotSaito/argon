@@ -56,6 +56,7 @@ fn context() -> PromptContext {
         diff: "+a\n-b\n".into(),
         diff_file: String::new(),
         before_dir: String::new(),
+        related: Vec::new(),
         files: vec!["src/a.rs".into()],
         file_stats: Vec::new(),
         previous_reviews: String::new(),

@@ -486,6 +486,8 @@ async fn summary_launch(
                     branch: prepared.branch,
                     error: None,
                     local: false,
+                    sha: None,
+                    fetched_at: None,
                 });
                 read_roots.push(prepared.path);
             }
@@ -497,6 +499,8 @@ async fn summary_launch(
                     branch: String::new(),
                     error: Some(error.to_string()),
                     local: false,
+                    sha: None,
+                    fetched_at: None,
                 });
             }
         }

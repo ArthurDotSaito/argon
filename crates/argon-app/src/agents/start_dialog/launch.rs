@@ -3,7 +3,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, SharedString, Window};
 
 use super::{Gathering, Load, Phase, StartDialog, app_services, fresh_session_id};
-use crate::agents::context::{plan_context, summary_context};
+use crate::agents::context::{ContextOptions, plan_context, review_related, summary_context};
 use crate::agents::labels;
 use crate::agents::launcher::{LaunchPrompt, LaunchRequest, LaunchStage};
 use crate::agents::launches::{LaunchState, SessionMeta};
@@ -51,6 +51,9 @@ impl StartDialog {
             Phase::Launching(LaunchStage::PreparingWorktree) => {
                 return Some(Status::Busy(labels::PREPARING_WORKTREE.into()));
             }
+            Phase::Launching(LaunchStage::FetchingRelated { done, total }) => {
+                return Some(Status::Busy(labels::fetching_related(*done, *total).into()));
+            }
             Phase::Launching(LaunchStage::StartingAgent) => {
                 return Some(Status::Busy(labels::STARTING_AGENT.into()));
             }
@@ -81,18 +84,30 @@ impl StartDialog {
 
     fn request(&self, cx: &Context<Self>) -> Option<(LaunchRequest, SessionMeta)> {
         let option = self.selected_option()?;
-        let prompt = self.preview.as_ref()?.rendered.as_ref().ok()?;
+        self.preview.as_ref()?.rendered.as_ref().ok()?;
         let prompt = match self.context.ready()? {
             Gathering::Review(gathered) => LaunchPrompt::Review {
-                prompt: prompt.clone(),
+                template: Box::new(
+                    resolve_template(self.current_template()?, &self.all_templates).ok()?,
+                ),
+                gathered: gathered.clone(),
+                ci: self.ci_text().map(str::to_owned),
+                options: ContextOptions {
+                    include_reviews: self.include_reviews,
+                    include_ci: self.include_ci,
+                },
+                paths: self.review_paths(cx),
+                max_diff_chars: self.config.review.max_diff_chars,
+                related: review_related(
+                    &self.config.review,
+                    self.subject.host(),
+                    self.subject.repo(),
+                ),
                 allowed_files: gathered
                     .files
                     .iter()
                     .map(|file| file.path.clone())
                     .collect(),
-                files: gathered.files.clone(),
-                base_sha: gathered.detail.base_oid.clone(),
-                base_branch: gathered.detail.pr.base.clone(),
             },
             Gathering::Summary(gathering) => LaunchPrompt::Summary {
                 template: Box::new(
@@ -129,6 +144,7 @@ impl StartDialog {
             model: self.model.clone()?,
             permission_mode: self.permission_mode,
             store: sessions.store(),
+            db: app_services(cx)?.store(),
             worktrees: sessions.worktrees(),
         };
         let meta = SessionMeta {

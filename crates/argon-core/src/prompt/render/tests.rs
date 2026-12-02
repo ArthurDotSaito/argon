@@ -25,6 +25,7 @@ fn context() -> PromptContext {
         diff: "+a\n-b\n".into(),
         diff_file: String::new(),
         before_dir: String::new(),
+        related: Vec::new(),
         files: vec!["src/a.rs".into(), "src/b.rs".into()],
         file_stats: Vec::new(),
         previous_reviews: "alguém pediu testes".into(),
@@ -78,6 +79,43 @@ fn exposes_the_diff_file_and_the_before_dir() {
     let rendered = render("{{diff_file}}|{{before_dir}}", &ctx, 0);
 
     assert_eq!(rendered, "/ctx/acme__api__42.diff|/ctx/antes/acme__api");
+}
+
+#[test]
+fn lists_related_checkouts_with_commit_and_fetch_time() {
+    let mut ctx = context();
+    ctx.related = vec![
+        RelatedRepo {
+            repo: "acme/fila".into(),
+            path: Some("/wt/rel-sha-ef2d37d3a1b2".into()),
+            branch: "main".into(),
+            error: None,
+            local: false,
+            sha: Some("ef2d37d3a1b2c3d4e5f60718293a4b5c6d7e8f90".into()),
+            fetched_at: Some("14:02".into()),
+        },
+        RelatedRepo {
+            repo: "acme/pacientes".into(),
+            path: None,
+            branch: "main".into(),
+            error: Some("tempo esgotado".into()),
+            local: false,
+            sha: None,
+            fetched_at: None,
+        },
+    ];
+
+    let rendered = render("{{related}}", &ctx, 0);
+
+    assert_eq!(
+        rendered,
+        "- `acme/fila` (branch `main` @ `ef2d37d` · buscado 14:02): `/wt/rel-sha-ef2d37d3a1b2`\n- `acme/pacientes`: indisponível (tempo esgotado)"
+    );
+}
+
+#[test]
+fn related_is_empty_without_configured_repos() {
+    assert_eq!(render("[{{related}}]", &context(), 0), "[]");
 }
 
 #[test]

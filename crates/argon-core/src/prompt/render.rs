@@ -5,12 +5,13 @@ use std::sync::Arc;
 use minijinja::value::{Enumerator, Object, ObjectRepr, Value};
 use minijinja::{Environment, Template, UndefinedBehavior, context};
 
-use super::{PromptError, PromptTemplate};
+use super::summary::related_lines;
+use super::{PromptError, PromptTemplate, RelatedRepo};
 
 #[cfg(test)]
 mod tests;
 
-const KNOWN_VARIABLES: [&str; 22] = [
+const KNOWN_VARIABLES: [&str; 23] = [
     "pr",
     "pr.title",
     "pr.number",
@@ -29,6 +30,7 @@ const KNOWN_VARIABLES: [&str; 22] = [
     "diff_mode",
     "diff_file",
     "before_dir",
+    "related",
     "files",
     "previous_reviews",
     "ci_failures",
@@ -62,6 +64,7 @@ pub struct PromptContext {
     pub diff: String,
     pub diff_file: String,
     pub before_dir: String,
+    pub related: Vec<RelatedRepo>,
     pub files: Vec<String>,
     pub file_stats: Vec<(String, u32, u32)>,
     pub previous_reviews: String,
@@ -253,6 +256,7 @@ pub fn render_prompt(
         diff_mode => if inline { DIFF_MODE_INLINE } else { DIFF_MODE_WORKTREE },
         diff_file => ctx.diff_file,
         before_dir => ctx.before_dir,
+        related => related_lines(&ctx.related),
         files => Value::from_object(TextList(files)),
         previous_reviews => previous_reviews,
         ci_failures => truncate_with_notice(

@@ -48,6 +48,8 @@ pub fn local_related(path: &Path) -> RelatedRepo {
         branch: String::new(),
         error: (!path.is_dir()).then(|| labels::LOCAL_FOLDER_GONE.to_owned()),
         local: true,
+        sha: None,
+        fetched_at: None,
     }
 }
 
@@ -130,6 +132,8 @@ pub fn planned_related(
                 branch: labels::PLAN_BASE_PENDING.to_owned(),
                 error: None,
                 local: false,
+                sha: None,
+                fetched_at: None,
                 repo,
             },
             Err(error) => RelatedRepo {
@@ -137,6 +141,8 @@ pub fn planned_related(
                 branch: labels::PLAN_BASE_PENDING.to_owned(),
                 error: Some(error),
                 local: false,
+                sha: None,
+                fetched_at: None,
                 repo,
             },
         });

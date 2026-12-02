@@ -199,6 +199,7 @@ fn review_and_plan_templates_do_not_render_with_each_other() {
         diff: String::new(),
         diff_file: String::new(),
         before_dir: String::new(),
+        related: Vec::new(),
         files: Vec::new(),
         file_stats: Vec::new(),
         previous_reviews: String::new(),

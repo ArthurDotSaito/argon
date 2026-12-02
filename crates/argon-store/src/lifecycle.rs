@@ -55,6 +55,22 @@ impl Store {
         Ok(paths)
     }
 
+    pub fn unarchived_related_worktrees(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT related_worktrees FROM agent_sessions
+             WHERE status <> ?1 AND related_worktrees IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map(params![SessionStatus::Archived.as_str()], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows
+            .iter()
+            .flat_map(|json| parse_related_worktrees(Some(json)))
+            .collect())
+    }
+
     pub fn set_session_model_label(&mut self, id: &str, label: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE agent_sessions SET model_label = ?1 WHERE id = ?2",
@@ -287,6 +303,27 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn unarchived_related_worktrees_skip_archived_sessions() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (id, related) in [("live", "rel-a"), ("done", "rel-b"), ("gone", "rel-c")] {
+            let mut session = new_session(id);
+            session.related_worktrees = vec![PathBuf::from(related)];
+            store.create_session(&session).unwrap();
+        }
+        store
+            .set_session_status("done", SessionStatus::Completed)
+            .unwrap();
+        store
+            .set_session_status("gone", SessionStatus::Archived)
+            .unwrap();
+
+        let mut paths = store.unarchived_related_worktrees().unwrap();
+        paths.sort();
+
+        assert_eq!(paths, [PathBuf::from("rel-a"), PathBuf::from("rel-b")]);
     }
 
     #[test]

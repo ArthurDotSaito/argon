@@ -1,6 +1,7 @@
 mod gather;
 mod plan;
 mod review_files;
+mod review_related;
 mod summary;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ pub use plan::plan_context;
 pub use review_files::{
     ReviewPaths, base_file_paths, before_dir_path, files_without_before, write_diff_file,
 };
+pub use review_related::{pending_related, review_related, snapshot_related, unavailable_related};
 pub use summary::{
     SummaryGathering, gather_summary, local_folders, merge_related, planned_related,
     preview_context, related_repos, summary_context,
@@ -62,6 +64,7 @@ pub fn prompt_context(
         },
         diff_file: paths.diff_file.clone(),
         before_dir: paths.before_dir.clone(),
+        related: Vec::new(),
         files: gathered
             .files
             .iter()
