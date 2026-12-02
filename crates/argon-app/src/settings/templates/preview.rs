@@ -103,6 +103,7 @@ pub fn sample_context() -> PromptContext {
         ],
         previous_reviews: String::new(),
         ci_failures: String::new(),
+        members: Vec::new(),
     }
 }
 

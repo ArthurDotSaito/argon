@@ -890,6 +890,7 @@ mod tests {
             file_stats: Vec::new(),
             previous_reviews: String::new(),
             ci_failures: String::new(),
+            members: Vec::new(),
         }
     }
 

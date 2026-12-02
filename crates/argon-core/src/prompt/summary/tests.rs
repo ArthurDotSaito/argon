@@ -394,6 +394,7 @@ fn summary_variables_do_not_render_in_a_review_template() {
         file_stats: Vec::new(),
         previous_reviews: String::new(),
         ci_failures: String::new(),
+        members: Vec::new(),
     };
 
     assert!(matches!(

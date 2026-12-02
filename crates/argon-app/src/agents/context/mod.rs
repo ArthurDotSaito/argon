@@ -85,6 +85,7 @@ pub fn prompt_context(
         } else {
             String::new()
         },
+        members: Vec::new(),
     }
 }
 

@@ -15,7 +15,7 @@ pub use profile::{
     PROFILE_END, PROFILE_SLOT, ProfileParts, base_body, base_parts, detached_body, profile_parts,
     resolve_template,
 };
-pub use render::{PromptContext, RenderedPrompt, render_prompt};
+pub use render::{MemberContext, PromptContext, RenderedPrompt, render_prompt};
 pub use summary::{RelatedRepo, SummaryContext, render_summary_prompt};
 pub use template::{
     InvalidTemplate, PromptTemplate, TemplateKind, TemplateSet, load_templates, scan_templates,

@@ -204,6 +204,7 @@ fn review_and_plan_templates_do_not_render_with_each_other() {
         file_stats: Vec::new(),
         previous_reviews: String::new(),
         ci_failures: String::new(),
+        members: Vec::new(),
     };
 
     assert!(matches!(

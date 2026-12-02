@@ -10,6 +10,7 @@ use super::PromptError;
 const HEADER_FENCE: &str = "+++";
 pub(super) const TEMPLATE_EXTENSION: &str = "md";
 const NONCE_VARIABLE: &str = "nonce";
+const MEMBERS_VARIABLE: &str = "members";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum TemplateKind {
@@ -54,6 +55,15 @@ impl PromptTemplate {
             compiled
                 .undeclared_variables(false)
                 .contains(NONCE_VARIABLE)
+        })
+    }
+
+    pub fn supports_joint(&self) -> bool {
+        let env = Environment::new();
+        env.template_from_str(&self.body).is_ok_and(|compiled| {
+            compiled
+                .undeclared_variables(false)
+                .contains(MEMBERS_VARIABLE)
         })
     }
 }

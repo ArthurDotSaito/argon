@@ -1,7 +1,7 @@
 use super::super::render::render_prompt;
 use super::super::template::parse_template;
 use super::super::test_support::{embedded_template, embedded_templates};
-use super::super::{PromptContext, TemplateKind};
+use super::super::{MemberContext, PromptContext, TemplateKind};
 use super::*;
 
 const HEAD: &str = "Review {{pr.number}} nonce {{nonce}}.\n\nRead the diff.";
@@ -61,6 +61,7 @@ fn context() -> PromptContext {
         file_stats: Vec::new(),
         previous_reviews: String::new(),
         ci_failures: String::new(),
+        members: Vec::new(),
     }
 }
 
@@ -271,4 +272,49 @@ fn a_profile_on_the_embedded_review_lands_before_the_answer_instructions() {
     let text = resolved.body.find("Watch the migrations.").unwrap();
     let answer = resolved.body.find("ndk:deep-reviewer").unwrap();
     assert!(text < answer);
+}
+
+#[test]
+fn profile_based_on_review_padrao_supports_joint_and_renders_members() {
+    let all = embedded_templates(TemplateKind::Review);
+    let profile = PromptTemplate {
+        base: Some("review-padrao".into()),
+        ..template("meu-perfil", "Foque em contrato de API.")
+    };
+    let resolved = resolve_template(&profile, &all).unwrap();
+    let ctx = PromptContext {
+        members: vec![MemberContext {
+            repo: "acme/web".into(),
+            number: 7,
+            url: "https://github.com/acme/web/pull/7".into(),
+            title: "Título do membro".into(),
+            body: "Descrição do membro".into(),
+            base: "main".into(),
+            head: "feat/7".into(),
+            head_sha: "abcdef0123456789".into(),
+            worktree: "/wt/7".into(),
+            diff_file: "/ctx/7.diff".into(),
+            before_dir: "/ctx/antes/7".into(),
+            error: None,
+        }],
+        ..context()
+    };
+
+    let rendered = render_prompt(&resolved, &ctx, 0).unwrap().text;
+
+    assert!(resolved.supports_joint());
+    assert!(rendered.contains("### acme/web#7"));
+    assert!(rendered.contains("Título do membro"));
+    assert!(rendered.contains("Foque em contrato de API."));
+}
+
+#[test]
+fn profile_based_on_a_plain_review_template_does_not_support_joint() {
+    let all = embedded_templates(TemplateKind::Review);
+    let profile = PromptTemplate {
+        base: Some("seguranca".into()),
+        ..template("meu-perfil", "Foque em contrato de API.")
+    };
+
+    assert!(!resolve_template(&profile, &all).unwrap().supports_joint());
 }

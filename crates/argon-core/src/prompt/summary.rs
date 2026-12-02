@@ -56,7 +56,7 @@ pub struct SummaryContext {
     pub refresh_project: bool,
 }
 
-fn single_line(text: &str) -> String {
+pub(super) fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

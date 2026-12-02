@@ -102,6 +102,7 @@ pub fn render(
             .collect(),
         previous_reviews: String::new(),
         ci_failures: String::new(),
+        members: Vec::new(),
     };
     Ok(render_prompt(
         &template,
