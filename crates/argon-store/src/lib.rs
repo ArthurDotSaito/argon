@@ -4,6 +4,7 @@ mod drafts;
 mod error;
 mod issues;
 mod lifecycle;
+mod links;
 mod local;
 mod plans;
 mod prs;
