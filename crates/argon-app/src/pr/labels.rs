@@ -269,6 +269,27 @@ pub const RELATED_EMPTY: &str = "Nenhum PR relacionado. Links na descrição apa
 pub const RELATED_LOADING: &str = "Buscando PRs relacionados…";
 pub const RELATED_FAILED: &str = "Não consegui buscar os PRs relacionados";
 pub const RELATED_UNLINK: &str = "Remover vínculo";
+pub const RELATED_LINK_PROMPT: &str = "Cole a URL do PR ou busque nos PRs que o Argon conhece";
+pub const RELATED_LINK_PLACEHOLDER: &str = "github.com/org/repo/pull/123 ou texto do título";
+pub const RELATED_LINK_CONFIRM: &str = "Vincular";
+pub const RELATED_LINK_NOT_FOUND: &str = "Nada encontrado. Cole a URL do PR.";
+pub const RELATED_LINK_NOT_A_PR: &str = "Isso não é um PR que eu consiga abrir";
+pub const RELATED_LINK_LOOKUP_FAILED: &str = "Não consegui consultar o GitHub";
+pub const RELATED_LINK_SELF: &str = "Esse é o próprio PR";
+pub const RELATED_LINK_TAKEN: &str = "Esse PR já está relacionado";
+pub const RELATED_WRITE_FAILED: &str = "Não consegui salvar o vínculo";
+
+pub fn related_dialog_title(number: u64) -> String {
+    format!("Vincular PR ao #{number}")
+}
+
+pub fn related_other_host(host: &str) -> String {
+    format!("Só dá para vincular PRs de {host}")
+}
+
+pub fn related_linked(repo: &str, number: u64) -> String {
+    format!("Vinculado. Aparece também em {repo}#{number}")
+}
 
 #[cfg(test)]
 mod tests {

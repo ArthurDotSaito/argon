@@ -13,7 +13,8 @@ use argon_github::{MergeMethod, PrDetail};
 use argon_store::PrSummary;
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
@@ -26,7 +27,7 @@ use super::conversation::{Conversation, ConversationEvent};
 use super::header::{HeaderProps, header};
 use super::labels;
 use super::properties;
-use super::related::{RelatedPrs, RelatedState, related_chip};
+use super::related::{RelatedEvent, RelatedPrs, RelatedState, related_chip};
 use super::session_chips::session_chips;
 use crate::agents::SessionCatalog;
 use crate::config_watch::{self, ConfigChanged};
@@ -181,6 +182,11 @@ impl PrView {
                 },
             ),
             cx.observe(&related, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&related, window, |_, _, event, window, cx| match event {
+                RelatedEvent::WriteFailed => {
+                    window.push_notification(Notification::error(labels::RELATED_WRITE_FAILED), cx)
+                }
+            }),
             cx.observe(&commits, |_, _, cx| cx.notify()),
             cx.subscribe(&commits, |this, _, event, cx| match event {
                 CommitsEvent::OpenCommit { oid, headline } => this.set_review_scope(

@@ -7,7 +7,7 @@ use gpui_kit::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use super::{RelatedOrigin, RelatedPr, RelatedPrs, RelatedState};
+use super::{RelatedOrigin, RelatedPr, RelatedPrs, RelatedState, open_link_dialog};
 use crate::center::CenterItem;
 use crate::pr::conversation::Conversation;
 use crate::pr::labels;
@@ -90,8 +90,6 @@ fn open_related(pr: &PullRequest, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn start_linking(_related: &Entity<RelatedPrs>, _window: &mut Window, _cx: &mut App) {}
-
 pub fn related_section(related: &Entity<RelatedPrs>, cx: &mut Context<Conversation>) -> Div {
     let theme = cx.theme();
     let (count, body): (Option<usize>, Vec<AnyElement>) = match related.read(cx).state() {
@@ -114,7 +112,9 @@ pub fn related_section(related: &Entity<RelatedPrs>, cx: &mut Context<Conversati
             .label(labels::RELATED_LINK)
             .xsmall()
             .ghost()
-            .on_click(move |_: &ClickEvent, window, cx| start_linking(&related, window, cx))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                open_link_dialog(related.clone(), window, cx)
+            })
     };
     let header = h_flex()
         .w_full()

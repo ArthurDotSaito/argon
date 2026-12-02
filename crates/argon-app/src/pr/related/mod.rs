@@ -1,12 +1,14 @@
+mod link_dialog;
 mod model;
 mod section;
 
 use argon_core::{PrId, PrKey, PrRef, PullRequest, body_pr_refs};
 use argon_store::Store;
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, EventEmitter, Task};
 
 use crate::pr::labels;
 use crate::services::{AppServices, Services, flatten};
+pub use link_dialog::open_link_dialog;
 pub use model::{RelatedOrigin, RelatedPr, RelatedState};
 use model::{merge_related, requested_refs};
 pub use section::{related_chip, related_section};
@@ -20,6 +22,10 @@ impl Source {
     fn own(&self) -> PrRef {
         PrRef::new(&self.pr.repo, self.pr.number)
     }
+}
+
+pub enum RelatedEvent {
+    WriteFailed,
 }
 
 pub struct RelatedPrs {
@@ -83,7 +89,6 @@ impl RelatedPrs {
         self.load(cx);
     }
 
-    #[expect(dead_code, reason = "called by the link dialog")]
     pub fn link(&mut self, other: PrRef, cx: &mut Context<Self>) {
         self.write(cx, move |store, host, own| {
             store.link_prs(host, own, &other)
@@ -97,7 +102,6 @@ impl RelatedPrs {
         });
     }
 
-    #[expect(dead_code, reason = "called by the link dialog")]
     pub fn contains(&self, pr_ref: &PrRef) -> bool {
         let wanted = PrRef::new(&pr_ref.repo, pr_ref.number);
         let RelatedState::Ready(related) = &self.state else {
@@ -106,6 +110,11 @@ impl RelatedPrs {
         related
             .iter()
             .any(|row| PrRef::new(&row.pr.repo, row.pr.number) == wanted)
+    }
+
+    fn subject(&self) -> Option<(String, PrRef)> {
+        let source = self.source.as_ref()?;
+        Some((source.pr.host.clone(), source.own()))
     }
 
     fn write(
@@ -118,7 +127,8 @@ impl RelatedPrs {
             return;
         };
         let Some(services) = services(cx) else {
-            self.fail(labels::SERVICES_UNAVAILABLE.to_string(), cx);
+            tracing::warn!(pr = ?self.key, "related pr change without background services");
+            cx.emit(RelatedEvent::WriteFailed);
             return;
         };
         let host = source.pr.host.clone();
@@ -134,7 +144,7 @@ impl RelatedPrs {
                 Ok(()) => this.load(cx),
                 Err(error) => {
                     tracing::warn!(%error, pr = ?this.key, "failed to change a related pr link");
-                    this.fail(error, cx);
+                    cx.emit(RelatedEvent::WriteFailed);
                 }
             });
         })
@@ -147,6 +157,8 @@ impl RelatedPrs {
         cx.notify();
     }
 }
+
+impl EventEmitter<RelatedEvent> for RelatedPrs {}
 
 fn services(cx: &Context<RelatedPrs>) -> Option<Services> {
     cx.try_global::<AppServices>()
