@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 
 use argon_core::{PrRef, PullRequest};
 
@@ -37,6 +38,17 @@ pub(crate) fn requested_refs(manual: &[PrRef], body: &[PrRef]) -> Vec<PrRef> {
         .map(normalized)
         .filter(|pr_ref| seen.insert(pr_ref.clone()))
         .collect()
+}
+
+pub(crate) fn resolved_and_cited<E: Display>(
+    resolved: Result<Vec<PullRequest>, E>,
+    cited: Result<Vec<PullRequest>, E>,
+) -> Result<(Vec<PullRequest>, Vec<PullRequest>), E> {
+    let cited = cited.unwrap_or_else(|error| {
+        tracing::warn!(%error, "failed to load cross-referencing prs");
+        Vec::new()
+    });
+    Ok((resolved?, cited))
 }
 
 pub(crate) fn merge_related(
@@ -231,5 +243,34 @@ mod tests {
                 PrRef::new("acme/web", 3),
             ]
         );
+    }
+
+    fn numbers(prs: &[PullRequest]) -> Vec<u64> {
+        prs.iter().map(|pr| pr.number).collect()
+    }
+
+    #[test]
+    fn a_failed_cross_reference_lookup_keeps_the_resolved_links() {
+        let (resolved, cited) =
+            resolved_and_cited::<String>(Ok(vec![pr("acme/api", 7)]), Err("timeout".into()))
+                .unwrap();
+        assert_eq!(numbers(&resolved), vec![7]);
+        assert!(cited.is_empty());
+    }
+
+    #[test]
+    fn a_failed_reference_lookup_fails_the_whole_load() {
+        let outcome =
+            resolved_and_cited::<String>(Err("rate limited".into()), Ok(vec![pr("acme/web", 2)]));
+        assert_eq!(outcome.err(), Some("rate limited".to_string()));
+    }
+
+    #[test]
+    fn both_lookups_succeeding_keep_both_lists() {
+        let (resolved, cited) =
+            resolved_and_cited::<String>(Ok(vec![pr("acme/api", 7)]), Ok(vec![pr("acme/web", 2)]))
+                .unwrap();
+        assert_eq!(numbers(&resolved), vec![7]);
+        assert_eq!(numbers(&cited), vec![2]);
     }
 }

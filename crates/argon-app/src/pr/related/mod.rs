@@ -10,7 +10,7 @@ use crate::pr::labels;
 use crate::services::{AppServices, Services, flatten};
 pub use link_dialog::open_link_dialog;
 pub use model::{RelatedOrigin, RelatedPr, RelatedState};
-use model::{merge_related, requested_refs};
+use model::{merge_related, requested_refs, resolved_and_cited};
 pub use section::{related_chip, related_section};
 
 struct Source {
@@ -184,10 +184,11 @@ async fn fetch(
     let requested = requested_refs(&manual, &body);
     let (resolved, cited) = services
         .spawn_github_detached(host, move |client| async move {
-            futures::try_join!(
+            let (resolved, cited) = futures::join!(
                 client.prs_by_ref(&requested),
                 client.cross_referencing_prs(&id)
-            )
+            );
+            resolved_and_cited(resolved, cited)
         })
         .await
         .map_err(|error| {
