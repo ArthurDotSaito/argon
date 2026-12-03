@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use argon_agents::{
-    AgentEvent, WorktreeManager, is_snapshot_path, orphan_worktrees, stale_snapshots,
+    AgentEvent, SnapshotRefs, WorktreeManager, is_snapshot_path, orphan_worktrees, stale_snapshots,
 };
 use argon_store::{SessionStatus, StaleWorktree, Store};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -98,6 +98,13 @@ async fn remove_stale(worktrees: &WorktreeManager, store: &StoreHandle, stale: V
         if failed {
             continue;
         }
+        let id = session_id.clone();
+        let cleared = store
+            .call(move |store| store.clear_related_worktrees(&id))
+            .await;
+        if let Err(error) = flatten(cleared) {
+            tracing::warn!(session = %session_id, %error, "failed to release related snapshots");
+        }
         if archive {
             let id = session_id.clone();
             let stored = store
@@ -121,13 +128,15 @@ async fn remove_orphans(
     let scanned = tokio::task::spawn_blocking(move || {
         let mut found = scanner.scan();
         found.extend(scanner.scan_contexts());
-        found
+        let orphans = orphan_worktrees(&found, &known, started);
+        let snapshots = stale_snapshots(&found, &SnapshotRefs::new(&referenced), started);
+        (orphans, snapshots)
     })
     .await;
-    let Ok(found) = scanned else {
+    let Ok((orphans, snapshots)) = scanned else {
         return;
     };
-    for path in orphan_worktrees(&found, &known, started) {
+    for path in orphans {
         match worktrees.discard(&path).await {
             Ok(()) => tracing::info!(
                 path = %path.display(),
@@ -136,9 +145,7 @@ async fn remove_orphans(
             Err(error) => tracing::warn!(path = %path.display(), %error, "failed to remove orphan"),
         }
     }
-    worktrees
-        .remove_snapshots(&stale_snapshots(&found, &referenced, started))
-        .await;
+    worktrees.remove_snapshots(&snapshots).await;
 }
 
 fn reload_catalog(cx: &AsyncApp) {

@@ -16,7 +16,12 @@ const DENIED_WHEN_READ_ONLY_KINDS: &[&str] =
 pub(crate) const ALLOW_ONCE: &str = "allow_once";
 pub(crate) const ALLOW_ALWAYS: &str = "allow_always";
 pub(crate) const REJECT_ONCE: &str = "reject_once";
-const NDK_SUBAGENT_PREFIX: &str = "ndk:";
+const NDK_REVIEW_SUBAGENTS: [&str; 4] = [
+    "ndk:deep-reviewer",
+    "ndk:reviewer",
+    "ndk:scout",
+    "ndk:investigator",
+];
 const PATH_KEYS: [&str; 6] = [
     "path",
     "file_path",
@@ -356,7 +361,7 @@ pub(crate) fn is_ndk_review_dispatch(ask: &PermissionAsk, kind: SessionKind) -> 
         && ask
             .subagent
             .as_deref()
-            .is_some_and(|subagent| subagent.starts_with(NDK_SUBAGENT_PREFIX))
+            .is_some_and(|subagent| NDK_REVIEW_SUBAGENTS.contains(&subagent))
 }
 
 fn auto_allowed(

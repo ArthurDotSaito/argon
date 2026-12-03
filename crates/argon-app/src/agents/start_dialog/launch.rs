@@ -28,7 +28,9 @@ impl StartDialog {
     }
 
     fn related_pending(&self) -> bool {
-        self.kind() == SessionKind::Review && matches!(self.candidates, Load::Loading)
+        self.kind() == SessionKind::Review
+            && self.joint_supported
+            && matches!(self.candidates, Load::Loading)
     }
 
     fn no_models(&self) -> Option<&'static str> {

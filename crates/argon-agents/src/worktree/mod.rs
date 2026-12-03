@@ -26,7 +26,7 @@ use layout::{
     worktree_dir_name, worktree_parent,
 };
 pub use scan::{FoundWorktree, orphan_worktrees};
-pub use snapshot::{Snapshot, stale_snapshots};
+pub use snapshot::{Snapshot, SnapshotRefs, stale_snapshots};
 
 type RepoLock = Arc<tokio::sync::Mutex<()>>;
 

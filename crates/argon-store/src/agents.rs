@@ -380,18 +380,6 @@ impl Store {
         Ok(members)
     }
 
-    pub fn sessions_for_member(&self, pr: &PrKey) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT m.session_id FROM agent_session_members m
-             JOIN agent_sessions s ON s.id = m.session_id
-             WHERE m.host = ?1 AND m.pr_id = ?2 ORDER BY s.created_at, s.id",
-        )?;
-        let rows = stmt
-            .query_map(params![pr.host, pr.id.0], |row| row.get(0))?
-            .collect::<std::result::Result<Vec<String>, _>>()?;
-        Ok(rows)
-    }
-
     pub fn sessions(&self) -> Result<Vec<SessionRow>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS} FROM agent_sessions ORDER BY created_at DESC, id"

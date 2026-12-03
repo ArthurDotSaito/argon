@@ -73,7 +73,7 @@ pub fn write_diff_file(
 pub fn base_file_paths(files: &[PrFile]) -> Vec<String> {
     files
         .iter()
-        .filter(|file| file.status != FileStatus::Added)
+        .filter(|file| file.status != FileStatus::Added && file.patch.is_some())
         .map(|file| {
             file.previous_path
                 .as_deref()
@@ -86,7 +86,7 @@ pub fn base_file_paths(files: &[PrFile]) -> Vec<String> {
 pub fn files_without_before(files: &[PrFile], unreadable: Option<&[String]>) -> Vec<String> {
     files
         .iter()
-        .filter(|file| file.status != FileStatus::Added)
+        .filter(|file| file.status != FileStatus::Added && file.patch.is_some())
         .filter(|file| {
             let base = file.previous_path.as_deref().unwrap_or(&file.path);
             unreadable.is_none_or(|paths| paths.iter().any(|path| path == base))
@@ -189,11 +189,17 @@ mod tests {
     }
 
     #[test]
-    fn files_without_a_previous_version_exclude_added_files() {
+    fn files_without_a_previous_version_exclude_added_and_patchless_files() {
         let files = [
             file("new.rs", None, FileStatus::Added, Some("+x")),
             file("src/a.rs", None, FileStatus::Modified, Some("+x")),
-            file("src/b.rs", Some("src/old_b.rs"), FileStatus::Renamed, None),
+            file(
+                "src/b.rs",
+                Some("src/old_b.rs"),
+                FileStatus::Renamed,
+                Some("+x"),
+            ),
+            file("big.sql", None, FileStatus::Modified, None),
         ];
 
         assert_eq!(files_without_before(&files, None), ["src/a.rs", "src/b.rs"]);
@@ -205,12 +211,19 @@ mod tests {
     }
 
     #[test]
-    fn base_files_skip_added_files_and_follow_renames() {
+    fn base_files_skip_added_and_patchless_files_and_follow_renames() {
         let files = [
             file("new.rs", None, FileStatus::Added, Some("+x")),
             file("src/a.rs", None, FileStatus::Modified, Some("+x")),
-            file("src/b.rs", Some("src/old_b.rs"), FileStatus::Renamed, None),
+            file(
+                "src/b.rs",
+                Some("src/old_b.rs"),
+                FileStatus::Renamed,
+                Some("+x"),
+            ),
             file("gone.rs", None, FileStatus::Removed, Some("-x")),
+            file("big.sql", None, FileStatus::Modified, None),
+            file("logo.png", None, FileStatus::Modified, None),
         ];
 
         assert_eq!(

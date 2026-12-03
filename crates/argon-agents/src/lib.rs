@@ -24,6 +24,6 @@ pub use session::{
 };
 pub use usage::{AccountUsage, UsageSeverity, UsageWindow, account_usage};
 pub use worktree::{
-    BaseRef, FoundWorktree, PreparedWorktree, Snapshot as RepoSnapshot, WorktreeError,
-    WorktreeManager, is_snapshot_path, orphan_worktrees, stale_snapshots,
+    BaseRef, FoundWorktree, PreparedWorktree, Snapshot as RepoSnapshot, SnapshotRefs,
+    WorktreeError, WorktreeManager, is_snapshot_path, orphan_worktrees, stale_snapshots,
 };

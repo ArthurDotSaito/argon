@@ -86,6 +86,14 @@ impl Store {
         Ok(paths)
     }
 
+    pub fn clear_related_worktrees(&mut self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE agent_sessions SET related_worktrees = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
     pub fn set_session_model_label(&mut self, id: &str, label: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE agent_sessions SET model_label = ?1 WHERE id = ?2",
@@ -374,6 +382,34 @@ mod tests {
         paths.sort();
 
         assert_eq!(paths, [PathBuf::from("rel-a"), PathBuf::from("rel-b")]);
+    }
+
+    #[test]
+    fn a_session_whose_related_worktrees_were_cleared_no_longer_references_them() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (id, related) in [("done", "rel-a"), ("live", "rel-b")] {
+            let mut session = new_session(id);
+            session.related_worktrees = vec![PathBuf::from(related)];
+            store.create_session(&session).unwrap();
+        }
+        store
+            .set_session_status("done", SessionStatus::Completed)
+            .unwrap();
+
+        store.clear_related_worktrees("done").unwrap();
+
+        assert!(
+            store
+                .session("done")
+                .unwrap()
+                .unwrap()
+                .related_worktrees
+                .is_empty()
+        );
+        assert_eq!(
+            store.unarchived_related_worktrees().unwrap(),
+            [PathBuf::from("rel-b")]
+        );
     }
 
     #[test]

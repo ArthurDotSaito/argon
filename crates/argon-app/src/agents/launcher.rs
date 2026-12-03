@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use argon_agents::{
     AgentSessionHandle, AgentSpec, BaseRef, PreparedWorktree, RepoSnapshot, SessionContext,
-    WorktreeError, WorktreeManager, start_session,
+    SnapshotRefs, WorktreeError, WorktreeManager, start_session,
 };
 use argon_core::{
     PermissionMode, PlanContext, PrKey, PrRef, PromptContext, PromptTemplate, RelatedEntry,
@@ -329,7 +329,11 @@ async fn prune_snapshots(
     if snapshots.is_empty() {
         return;
     }
-    let Some(referenced) = unarchived_related(db).await else {
+    let Some(paths) = unarchived_related(db).await else {
+        return;
+    };
+    let Ok(referenced) = tokio::task::spawn_blocking(move || SnapshotRefs::new(&paths)).await
+    else {
         return;
     };
     for (repo, snapshot) in snapshots {

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -53,7 +54,7 @@ pub fn orphan_worktrees(
     known: &[PathBuf],
     older_than: SystemTime,
 ) -> Vec<PathBuf> {
-    let known: Vec<String> = known.iter().map(|path| key(path)).collect();
+    let known: HashSet<String> = known.iter().map(|path| key(path)).collect();
     found
         .iter()
         .filter(|worktree| worktree.modified < older_than)

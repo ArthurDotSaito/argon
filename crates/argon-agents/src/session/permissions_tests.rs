@@ -1204,26 +1204,35 @@ fn ndk_subagent_dispatch_in_review_is_allowed_in_every_mode() {
 }
 
 #[test]
-fn ndk_reviewer_dispatch_in_review_is_allowed() {
-    let decision = decide(
-        &dispatch_ask(Some("ndk:reviewer")),
-        &cwd(),
-        &[],
-        PermissionMode::Supervised,
-        SessionKind::Review,
-    );
+fn ndk_review_subagents_are_allowed_in_review() {
+    for subagent in ["ndk:reviewer", "ndk:scout", "ndk:investigator"] {
+        let decision = decide(
+            &dispatch_ask(Some(subagent)),
+            &cwd(),
+            &[],
+            PermissionMode::Supervised,
+            SessionKind::Review,
+        );
 
-    assert_eq!(
-        decision,
-        PermissionDecision::Allow {
-            option_id: ALLOW_ONCE.to_owned()
-        }
-    );
+        assert_eq!(
+            decision,
+            PermissionDecision::Allow {
+                option_id: ALLOW_ONCE.to_owned()
+            },
+            "{subagent}"
+        );
+    }
 }
 
 #[test]
 fn other_subagent_dispatch_in_review_asks() {
-    for subagent in [Some("general-purpose"), Some("deep-reviewer"), None] {
+    for subagent in [
+        Some("general-purpose"),
+        Some("deep-reviewer"),
+        Some("ndk:implementer"),
+        Some("ndk:other"),
+        None,
+    ] {
         let decision = decide(
             &dispatch_ask(subagent),
             &cwd(),

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -27,19 +28,37 @@ pub struct Snapshot {
     pub fetched_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotRefs(HashSet<String>);
+
+impl SnapshotRefs {
+    pub fn new(paths: &[PathBuf]) -> Self {
+        Self(paths.iter().map(|path| key(path)).collect())
+    }
+
+    fn with(&self, extra: &[PathBuf]) -> Self {
+        let mut keys = self.0.clone();
+        keys.extend(extra.iter().map(|path| key(path)));
+        Self(keys)
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.0.contains(key)
+    }
+}
+
 pub(super) fn removable_snapshots(
     existing: &[PathBuf],
-    referenced: &[PathBuf],
+    referenced: &SnapshotRefs,
     latest: &Path,
 ) -> Vec<PathBuf> {
-    let referenced: Vec<String> = referenced.iter().map(|path| key(path)).collect();
     let latest = key(latest);
     existing
         .iter()
         .filter(|path| is_snapshot_path(path))
         .filter(|path| {
             let path = key(path);
-            path != latest && !referenced.contains(&path)
+            path != latest && !referenced.contains_key(&path)
         })
         .cloned()
         .collect()
@@ -47,44 +66,37 @@ pub(super) fn removable_snapshots(
 
 pub fn stale_snapshots(
     found: &[FoundWorktree],
-    referenced: &[PathBuf],
+    referenced: &SnapshotRefs,
     older_than: SystemTime,
 ) -> Vec<PathBuf> {
-    let snapshots: Vec<&FoundWorktree> = found
+    let mut by_parent: BTreeMap<String, Vec<(&FoundWorktree, String)>> = BTreeMap::new();
+    for snapshot in found
         .iter()
         .filter(|worktree| is_snapshot_path(&worktree.path))
-        .collect();
-    let mut parents: Vec<String> = Vec::new();
-    let mut stale = Vec::new();
-    for snapshot in &snapshots {
-        let Some(parent) = snapshot.path.parent() else {
-            continue;
-        };
-        let parent_key = key(parent);
-        if parents.contains(&parent_key) {
-            continue;
+    {
+        if let Some(parent) = snapshot.path.parent() {
+            by_parent
+                .entry(key(parent))
+                .or_default()
+                .push((snapshot, key(&snapshot.path)));
         }
-        let siblings: Vec<&&FoundWorktree> = snapshots
+    }
+    let mut stale = Vec::new();
+    for siblings in by_parent.values() {
+        let Some((_, latest)) = siblings
             .iter()
-            .filter(|other| other.path.parent().map(key).as_deref() == Some(parent_key.as_str()))
-            .collect();
-        let Some(latest) = siblings
-            .iter()
-            .max_by_key(|other| (other.modified, key(&other.path)))
+            .max_by_key(|(worktree, own)| (worktree.modified, own.as_str()))
         else {
             continue;
         };
-        let paths: Vec<PathBuf> = siblings.iter().map(|other| other.path.clone()).collect();
         stale.extend(
-            removable_snapshots(&paths, referenced, &latest.path)
-                .into_iter()
-                .filter(|path| {
-                    siblings
-                        .iter()
-                        .any(|other| key(&other.path) == key(path) && other.modified < older_than)
-                }),
+            siblings
+                .iter()
+                .filter(|(worktree, own)| {
+                    own != latest && !referenced.contains_key(own) && worktree.modified < older_than
+                })
+                .map(|(worktree, _)| worktree.path.clone()),
         );
-        parents.push(parent_key);
     }
     stale
 }
@@ -146,7 +158,7 @@ impl WorktreeManager {
         host: &str,
         repo: &str,
         latest: &Path,
-        referenced: &[PathBuf],
+        referenced: &SnapshotRefs,
     ) -> Result<()> {
         let host = validate_host(host)?;
         let repo = RepoRef::parse(repo)?;
@@ -164,8 +176,7 @@ impl WorktreeManager {
                 }
             }
         }
-        let mut keep = referenced.to_vec();
-        keep.extend(self.recent_snapshots());
+        let keep = referenced.with(&self.recent_snapshots());
         self.remove_snapshot_list(&removable_snapshots(&existing, &keep, latest), false)
             .await;
         Ok(())
@@ -221,11 +232,18 @@ impl WorktreeManager {
     }
 
     async fn snapshot_is_current(&self, target: &Path, sha: &str) -> bool {
-        checkout::is_ready(target).await
-            && self
-                .head_oid(target)
-                .await
-                .is_ok_and(|head| head.eq_ignore_ascii_case(sha))
+        let ready = checkout::is_ready(target).await;
+        if !ready {
+            return false;
+        }
+        let head = self.head_oid(target).await.ok();
+        let porcelain = Invocation::git(target)
+            .no_lazy_fetch()
+            .args(["status", "--porcelain"])
+            .run(WORKTREE_TIMEOUT)
+            .await
+            .ok();
+        is_current(ready, head.as_deref(), sha, porcelain.as_deref())
     }
 
     fn touch_snapshot(&self, path: &Path) {
@@ -250,6 +268,12 @@ impl WorktreeManager {
     }
 }
 
+fn is_current(ready: bool, head: Option<&str>, sha: &str, porcelain: Option<&str>) -> bool {
+    ready
+        && head.is_some_and(|head| head.eq_ignore_ascii_case(sha))
+        && porcelain.is_some_and(|status| status.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,7 +292,7 @@ mod tests {
 
         let removable = removable_snapshots(
             &[kept.clone(), latest.clone(), other.clone()],
-            &[roundabout("rel-sha-aaaaaaaaaaa1")],
+            &SnapshotRefs::new(&[roundabout("rel-sha-aaaaaaaaaaa1")]),
             &roundabout("rel-sha-ccccccccccc3"),
         );
 
@@ -283,7 +307,7 @@ mod tests {
             "c:/nowhere/wt/github.com/o/r/rel-sha-aaaaaaaaaaa1",
         )];
         let latest = PathBuf::from("c:/nowhere/wt/github.com/o/r/rel-sha-ccccccccccc3");
-        assert!(removable_snapshots(&existing, &[gone], &latest).is_empty());
+        assert!(removable_snapshots(&existing, &SnapshotRefs::new(&[gone]), &latest).is_empty());
     }
 
     fn snap(repo: &str, sha: &str) -> PathBuf {
@@ -298,7 +322,7 @@ mod tests {
             snap("o/r", "bbbbbbbbbbb2"),
             latest.clone(),
         ];
-        let removable = removable_snapshots(&existing, &[], &latest);
+        let removable = removable_snapshots(&existing, &SnapshotRefs::default(), &latest);
         assert_eq!(removable, [existing[0].clone(), existing[1].clone()]);
     }
 
@@ -307,7 +331,7 @@ mod tests {
         let latest = snap("o/r", "ccccccccccc3");
         let existing = [snap("o/r", "aaaaaaaaaaa1"), snap("o/r", "bbbbbbbbbbb2")];
         let referenced = [PathBuf::from(r"c:\WT\github.com\o\r\rel-sha-aaaaaaaaaaa1\")];
-        let removable = removable_snapshots(&existing, &referenced, &latest);
+        let removable = removable_snapshots(&existing, &SnapshotRefs::new(&referenced), &latest);
         assert_eq!(removable, [existing[1].clone()]);
     }
 
@@ -316,7 +340,8 @@ mod tests {
         let latest = snap("o/r", "ccccccccccc3");
         let session_slot = PathBuf::from("C:/wt/github.com/o/r/rel-0190a3b27c11");
         let pr_slot = PathBuf::from("C:/wt/github.com/o/r/pr-1-0190a3b27c11");
-        let removable = removable_snapshots(&[session_slot, pr_slot], &[], &latest);
+        let removable =
+            removable_snapshots(&[session_slot, pr_slot], &SnapshotRefs::default(), &latest);
         assert!(removable.is_empty());
     }
 
@@ -338,7 +363,11 @@ mod tests {
             found(PathBuf::from("C:/wt/github.com/o/a/pr-1-aaaa"), 900, now),
         ];
         let referenced = [snap("o/a", "aaaaaaaaaaa1")];
-        let stale = stale_snapshots(&tree, &referenced, now - Duration::from_secs(60));
+        let stale = stale_snapshots(
+            &tree,
+            &SnapshotRefs::new(&referenced),
+            now - Duration::from_secs(60),
+        );
         assert_eq!(stale, [snap("o/a", "bbbbbbbbbbb2")]);
     }
 
@@ -350,7 +379,23 @@ mod tests {
             found(snap("o/a", "bbbbbbbbbbb2"), 600, now),
             found(snap("o/a", "ccccccccccc3"), 0, now),
         ];
-        let stale = stale_snapshots(&tree, &[], now - Duration::from_secs(60));
+        let stale = stale_snapshots(
+            &tree,
+            &SnapshotRefs::default(),
+            now - Duration::from_secs(60),
+        );
         assert_eq!(stale, [snap("o/a", "bbbbbbbbbbb2")]);
+    }
+
+    #[test]
+    fn a_snapshot_is_current_only_when_ready_at_the_sha_and_untouched() {
+        let sha = "AbC123";
+        assert!(is_current(true, Some("abc123"), sha, Some("")));
+        assert!(!is_current(false, Some("abc123"), sha, Some("")));
+        assert!(!is_current(true, Some("def456"), sha, Some("")));
+        assert!(!is_current(true, None, sha, Some("")));
+        assert!(!is_current(true, Some("abc123"), sha, Some(" M src/a.rs")));
+        assert!(!is_current(true, Some("abc123"), sha, Some("?? note.txt")));
+        assert!(!is_current(true, Some("abc123"), sha, None));
     }
 }
