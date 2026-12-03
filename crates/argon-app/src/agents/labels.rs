@@ -1,4 +1,4 @@
-use argon_core::{MAX_RELATED_REPOS, PermissionMode, SessionKind};
+use argon_core::{MAX_RELATED_REPOS, PermissionMode, PullRequest, SessionKind};
 use chrono::{Datelike as _, NaiveDate};
 
 pub(crate) const MONTHS: [&str; 12] = [
@@ -63,6 +63,12 @@ pub const DIFF_INLINE: &str = "Diff incluído no prompt";
 pub const DIFF_IN_WORKTREE: &str = "O agente vai ler o diff no worktree (git diff)";
 pub const LOADING_CI: &str = "buscando falhas de CI…";
 pub const READING_MEMBERS: &str = "lendo PRs relacionados…";
+pub const JOINT_REVIEW: &str = "Revisar junto";
+pub const LOADING_RELATED: &str = "Carregando relacionados…";
+pub const JOINT_UNSUPPORTED: &str = "O template escolhido não faz review conjunto";
+pub const JOINT_HINT: &str =
+    "Os PRs marcados são revisados na mesma sessão, cada um com o seu worktree.";
+pub const JOINT_PREVIEW_PENDING: &str = "(definido ao iniciar)";
 pub const PREPARING_WORKTREE: &str = "preparando worktree…";
 pub const STARTING_AGENT: &str = "iniciando o agente…";
 pub const SNAPSHOT_TIMED_OUT: &str = "tempo esgotado";
@@ -180,6 +186,20 @@ pub fn overview_saved(saved: NaiveDate, today: NaiveDate, source_pr: u64) -> Str
         format!("{} {month} {}", saved.day(), saved.year())
     };
     format!("Visão salva em {date}, a partir do PR #{source_pr}.")
+}
+
+pub fn joint_candidate(pr: &PullRequest) -> String {
+    format!("{} #{}", pr.repo, pr.number)
+}
+
+pub fn joint_count(checked: usize, max: usize) -> String {
+    format!("{checked} de {max}")
+}
+
+pub fn joint_limit_reached(max: usize) -> String {
+    format!(
+        "Limite de {max} PRs relacionados por review conjunto. Desmarque um para escolher outro."
+    )
 }
 
 pub fn related_count(count: usize) -> String {

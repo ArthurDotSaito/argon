@@ -4,7 +4,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::{Context, Window};
 
 use super::{Load, MergeState, PrView};
-use crate::agents::{PR_CLOSED, ReviewTarget, Target, open_start_dialog};
+use crate::agents::{PR_CLOSED, RelatedSource, ReviewTarget, Target, open_start_dialog};
+use crate::pr::related::RelatedState;
 
 const LOAD_FAILED: &str = "Não consegui carregar o PR para o Agent Review";
 
@@ -39,9 +40,15 @@ impl PrView {
             window.push_notification(Notification::warning(PR_CLOSED), cx);
             return;
         }
+        let related = match self.related.read(cx).state() {
+            RelatedState::Ready(rows) => RelatedSource::Ready(rows.clone()),
+            RelatedState::Loading => RelatedSource::Loading(self.related.clone()),
+            RelatedState::Failed => RelatedSource::Unavailable,
+        };
         let target = ReviewTarget {
             pr,
             detail: self.detail.as_deref().cloned(),
+            related,
         };
         open_start_dialog(Target::Review(target), window, cx);
     }

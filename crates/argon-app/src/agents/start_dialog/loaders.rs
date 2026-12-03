@@ -2,17 +2,21 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use argon_agents::detect_all;
-use argon_core::{SessionKind, ensure_default_templates, related_entries, scan_templates};
+use argon_core::{
+    PullRequest, SessionKind, ensure_default_templates, related_entries, scan_templates,
+};
 use argon_github::IssueDetail;
 use gpui_kit::{Context, Window};
 
+use super::joint::candidates_of;
 use super::{
-    Gathering, Load, PlanTarget, ReviewTarget, StartDialog, Subject, SummaryTarget, Target,
-    app_services,
+    Gathering, Load, PlanTarget, RelatedSource, ReviewTarget, StartDialog, Subject, SummaryTarget,
+    Target, app_services,
 };
 use crate::agents::context::{SummaryGathering, gather, gather_ci, gather_summary};
 use crate::agents::detection::AgentOption;
 use crate::agents::labels;
+use crate::pr::related::RelatedState;
 
 impl StartDialog {
     pub(super) fn load_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -142,6 +146,7 @@ impl StartDialog {
             self.context = Load::Failed(labels::SERVICES_UNAVAILABLE.into());
             return;
         };
+        self.load_candidates(&target.pr, target.related, cx);
         let task = gather(&services, &target.pr, target.detail, cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -162,6 +167,44 @@ impl StartDialog {
                 this.rerender(cx);
             });
         }));
+    }
+
+    fn load_candidates(
+        &mut self,
+        own: &PullRequest,
+        related: RelatedSource,
+        cx: &mut Context<Self>,
+    ) {
+        match related {
+            RelatedSource::Ready(rows) => {
+                self.candidates = Load::Ready(candidates_of(own, &rows));
+            }
+            RelatedSource::Unavailable => self.candidates = Load::Ready(Vec::new()),
+            RelatedSource::Loading(entity) => {
+                self.candidates = Load::Loading;
+                let own = own.clone();
+                self._subscriptions
+                    .push(cx.observe(&entity, move |this, entity, cx| {
+                        if !matches!(this.candidates, Load::Loading) {
+                            return;
+                        }
+                        let candidates = match entity.read(cx).state() {
+                            RelatedState::Loading => return,
+                            RelatedState::Ready(rows) => candidates_of(&own, rows),
+                            RelatedState::Failed => Vec::new(),
+                        };
+                        this.candidates = Load::Ready(candidates);
+                        this.rerender(cx);
+                    }));
+                self._subscriptions
+                    .push(cx.observe_release(&entity, |this, _, cx| {
+                        if matches!(this.candidates, Load::Loading) {
+                            this.candidates = Load::Ready(Vec::new());
+                            this.rerender(cx);
+                        }
+                    }));
+            }
+        }
     }
 
     fn load_summary_context(&mut self, target: SummaryTarget, cx: &mut Context<Self>) {

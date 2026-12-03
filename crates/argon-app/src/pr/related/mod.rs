@@ -11,6 +11,7 @@ use crate::services::{AppServices, Services, flatten};
 pub use link_dialog::open_link_dialog;
 pub use model::{RelatedOrigin, RelatedPr, RelatedState};
 use model::{merge_related, requested_refs, resolved_and_cited};
+pub(crate) use section::origin_label;
 pub use section::{related_chip, related_section};
 
 struct Source {

@@ -58,7 +58,7 @@ pub use session_tab::{SessionTab, session_tab_title};
 pub use sessions::{Activity, AgentSessions, AgentsEvent};
 pub(crate) use sessions_list::SessionCard;
 pub use start_dialog::{
-    PlanTarget, ReviewTarget, SummaryTarget, Target, open as open_start_dialog,
+    PlanTarget, RelatedSource, ReviewTarget, SummaryTarget, Target, open as open_start_dialog,
 };
 pub(crate) use usage_cache::{UsageState, needs_consent, plan_usage_consent};
 pub(crate) use usage_format::{Tone, UsageDetail, UsageLine, WindowRow, card_line, detail};

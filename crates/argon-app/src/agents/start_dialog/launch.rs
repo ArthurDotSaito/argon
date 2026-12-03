@@ -27,6 +27,10 @@ impl StartDialog {
         self.include_ci && matches!(self.ci, Some(Load::Loading) | None)
     }
 
+    fn related_pending(&self) -> bool {
+        self.kind() == SessionKind::Review && matches!(self.candidates, Load::Loading)
+    }
+
     fn no_models(&self) -> Option<&'static str> {
         self.selected_option()
             .filter(|option| option.spec.models.is_empty())
@@ -45,6 +49,7 @@ impl StartDialog {
                 .as_ref()
                 .is_some_and(|preview| preview.rendered.is_ok())
             && !self.ci_pending()
+            && !self.related_pending()
             && self.session_id.is_ok()
     }
 
@@ -77,6 +82,9 @@ impl StartDialog {
         }
         if self.ci_pending() {
             return Some(Status::Busy(labels::LOADING_CI.into()));
+        }
+        if self.related_pending() {
+            return Some(Status::Busy(labels::LOADING_RELATED.into()));
         }
         if let Some(agent) = self.no_models() {
             return Some(Status::Error(labels::no_models(agent).into()));
@@ -169,6 +177,7 @@ impl StartDialog {
         if !self.can_start() {
             return;
         }
+        self.joint = self.joint_selection();
         if self.kind() != SessionKind::Review || self.joint.is_empty() {
             self.launch(Vec::new(), cx);
             return;

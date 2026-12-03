@@ -1,11 +1,12 @@
 use argon_core::{
-    AgentCfg, AgentKind, PermissionMode, PromptContext, PromptError, PromptTemplate, RelatedRepo,
-    RenderedPrompt, SessionKind, TemplateKind, render_plan_prompt, render_prompt,
+    AgentCfg, AgentKind, PermissionMode, PromptContext, PromptError, PromptTemplate, PullRequest,
+    RelatedRepo, RenderedPrompt, SessionKind, TemplateKind, render_plan_prompt, render_prompt,
     render_summary_prompt, repo_key, resolve_template,
 };
 use argon_store::ProjectOverview;
 use gpui_kit::{AppContext as _, Context, SharedString, Task, Window};
 
+use super::joint::{self, preview_members};
 use super::{Gathering, Load, Preview, StartDialog};
 use crate::agents::choice::Choice;
 use crate::agents::context::{
@@ -341,17 +342,44 @@ impl StartDialog {
         self.render_task.is_some()
     }
 
+    pub(super) fn joint_selection(&self) -> Vec<PullRequest> {
+        match &self.candidates {
+            Load::Ready(candidates) if self.kind() == SessionKind::Review => {
+                joint::selection(candidates, self.joint_supported)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn set_joint_checked(
+        &mut self,
+        index: usize,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.joint_supported || self.is_launching() {
+            return;
+        }
+        if let Load::Ready(candidates) = &mut self.candidates {
+            joint::set_checked(candidates, index, checked);
+        }
+        self.rerender(cx);
+    }
+
     pub(super) fn rerender(&mut self, cx: &mut Context<Self>) {
+        let resolved = self
+            .current_template()
+            .map(|template| resolve_template(template, &self.all_templates));
+        self.joint_supported = matches!(&resolved, Some(Ok(template)) if template.supports_joint());
         self.render_epoch += 1;
         let epoch = self.render_epoch;
-        let (Some(gathered), Some(template)) = (self.context.ready(), self.current_template())
-        else {
+        let (Some(gathered), Some(resolved)) = (self.context.ready(), resolved) else {
             self.preview = None;
             self.render_task = None;
             cx.notify();
             return;
         };
-        let template = match resolve_template(template, &self.all_templates) {
+        let template = match resolved {
             Ok(resolved) => resolved,
             Err(error) => {
                 self.preview = Some(preview(Err(render_error(&error)), None));
@@ -374,9 +402,11 @@ impl StartDialog {
                     self.subject.host(),
                     self.subject.repo(),
                 ));
+                let members = preview_members(&self.joint_selection());
                 cx.background_spawn(async move {
                     let ctx = PromptContext {
                         related,
+                        members,
                         ..prompt_context(&gathered, ci.as_deref(), options, max_diff_chars, &paths)
                     };
                     let inline = diff_inline(&ctx.diff, max_diff_chars);
