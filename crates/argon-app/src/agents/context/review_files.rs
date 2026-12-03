@@ -29,21 +29,25 @@ impl ReviewPaths {
             diff_file: diff_file_path(context_dir, repo, number)
                 .display()
                 .to_string(),
-            before_dir: before_dir_path(context_dir, repo).display().to_string(),
+            before_dir: before_dir_path(context_dir, repo, number)
+                .display()
+                .to_string(),
         }
     }
 }
 
-fn repo_slug(repo: &str) -> String {
-    repo.replace('/', "__")
+fn pr_slug(repo: &str, number: u64) -> String {
+    format!("{}__{number}", repo.replace('/', "__"))
 }
 
-fn diff_file_path(context_dir: &Path, repo: &str, number: u64) -> PathBuf {
-    context_dir.join(format!("{}__{number}.diff", repo_slug(repo)))
+pub fn diff_file_path(context_dir: &Path, repo: &str, number: u64) -> PathBuf {
+    context_dir.join(format!("{}.diff", pr_slug(repo, number)))
 }
 
-pub fn before_dir_path(context_dir: &Path, repo: &str) -> PathBuf {
-    context_dir.join(BEFORE_DIR_NAME).join(repo_slug(repo))
+pub fn before_dir_path(context_dir: &Path, repo: &str, number: u64) -> PathBuf {
+    context_dir
+        .join(BEFORE_DIR_NAME)
+        .join(pr_slug(repo, number))
 }
 
 pub fn write_diff_file(
@@ -127,9 +131,24 @@ mod tests {
             paths.before_dir,
             context
                 .join("antes")
-                .join("acme__api")
+                .join("acme__api__42")
                 .display()
                 .to_string()
+        );
+    }
+
+    #[test]
+    fn two_prs_of_the_same_repo_never_share_a_previous_version_folder() {
+        let context = Path::new("ctx").join("rel-ctx-abc");
+
+        let first = before_dir_path(&context, "acme/api", 42);
+        let second = before_dir_path(&context, "acme/api", 43);
+
+        assert_ne!(first, second);
+        assert_eq!(second, context.join("antes").join("acme__api__43"));
+        assert_ne!(
+            diff_file_path(&context, "acme/api", 42),
+            diff_file_path(&context, "acme/api", 43)
         );
     }
 

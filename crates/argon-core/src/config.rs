@@ -187,6 +187,7 @@ pub struct ReviewCfg {
 
 pub const MAX_RELATED_REPOS: usize = 8;
 pub const MAX_CONSUMER_REPOS: usize = 64;
+pub const MAX_JOINT_PRS: usize = 5;
 
 impl Default for ReviewCfg {
     fn default() -> Self {

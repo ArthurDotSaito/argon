@@ -3,7 +3,9 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, SharedString, Window};
 
 use super::{Gathering, Load, Phase, StartDialog, app_services, fresh_session_id};
-use crate::agents::context::{ContextOptions, plan_context, review_related, summary_context};
+use crate::agents::context::{
+    ContextOptions, GatheredMember, gather_members, plan_context, review_related, summary_context,
+};
 use crate::agents::labels;
 use crate::agents::launcher::{LaunchPrompt, LaunchRequest, LaunchStage};
 use crate::agents::launches::{LaunchState, SessionMeta};
@@ -48,6 +50,9 @@ impl StartDialog {
 
     pub(super) fn status(&self) -> Option<Status> {
         match &self.phase {
+            Phase::Launching(LaunchStage::ReadingMembers) => {
+                return Some(Status::Busy(labels::READING_MEMBERS.into()));
+            }
             Phase::Launching(LaunchStage::PreparingWorktree) => {
                 return Some(Status::Busy(labels::PREPARING_WORKTREE.into()));
             }
@@ -82,7 +87,11 @@ impl StartDialog {
         None
     }
 
-    fn request(&self, cx: &Context<Self>) -> Option<(LaunchRequest, SessionMeta)> {
+    fn request(
+        &self,
+        members: Vec<GatheredMember>,
+        cx: &Context<Self>,
+    ) -> Option<(LaunchRequest, SessionMeta)> {
         let option = self.selected_option()?;
         self.preview.as_ref()?.rendered.as_ref().ok()?;
         let prompt = match self.context.ready()? {
@@ -108,6 +117,7 @@ impl StartDialog {
                     .iter()
                     .map(|file| file.path.clone())
                     .collect(),
+                members,
             },
             Gathering::Summary(gathering) => LaunchPrompt::Summary {
                 template: Box::new(
@@ -159,9 +169,35 @@ impl StartDialog {
         if !self.can_start() {
             return;
         }
-        let (Some(services), Some(sessions), Some((request, meta))) =
-            (app_services(cx), Self::sessions(cx), self.request(cx))
-        else {
+        if self.kind() != SessionKind::Review || self.joint.is_empty() {
+            self.launch(Vec::new(), cx);
+            return;
+        }
+        let Some(services) = app_services(cx) else {
+            self.phase = Phase::Failed(labels::SERVICES_UNAVAILABLE.into());
+            cx.notify();
+            return;
+        };
+        self.phase = Phase::Launching(LaunchStage::ReadingMembers);
+        let reading = gather_members(&services, &self.joint, cx);
+        self.member_task = Some(cx.spawn(async move |this, cx| {
+            let members = reading.await;
+            _ = this.update(cx, |this, cx| {
+                this.member_task = None;
+                if matches!(this.phase, Phase::Launching(LaunchStage::ReadingMembers)) {
+                    this.launch(members, cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn launch(&mut self, members: Vec<GatheredMember>, cx: &mut Context<Self>) {
+        let (Some(services), Some(sessions), Some((request, meta))) = (
+            app_services(cx),
+            Self::sessions(cx),
+            self.request(members, cx),
+        ) else {
             self.phase = Phase::Failed(labels::SERVICES_UNAVAILABLE.into());
             cx.notify();
             return;
@@ -174,6 +210,12 @@ impl StartDialog {
     }
 
     pub(super) fn cancel_start(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Launching(LaunchStage::ReadingMembers)) {
+            self.member_task = None;
+            self.phase = Phase::Cancelled;
+            cx.notify();
+            return;
+        }
         let (Some(sessions), Ok(id)) = (Self::sessions(cx), self.session_id.clone()) else {
             return;
         };

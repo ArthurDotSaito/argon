@@ -151,6 +151,32 @@ mod tests {
     }
 
     #[test]
+    fn member_slot_is_scanned_and_kept_only_while_a_session_knows_it() {
+        let root = std::env::temp_dir().join(format!("argon-scan-member-{}", std::process::id()));
+        let manager = WorktreeManager::new(&argon_core::Paths {
+            config_dir: root.join("config"),
+            data_dir: root.clone(),
+        });
+        let member = manager
+            .planned_member_path("github.com", "o/r", 9, "0190a3b27c117e2f9a10")
+            .unwrap();
+        std::fs::create_dir_all(member.join("src")).unwrap();
+        let found = manager.scan();
+        let contexts = manager.scan_contexts();
+        std::fs::remove_dir_all(&root).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(60);
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, member);
+        assert!(contexts.is_empty());
+        assert_eq!(
+            orphan_worktrees(&found, &[], later),
+            std::slice::from_ref(&member)
+        );
+        assert!(orphan_worktrees(&found, std::slice::from_ref(&member), later).is_empty());
+    }
+
+    #[test]
     fn scan_contexts_lists_only_context_directories() {
         let root = std::env::temp_dir().join(format!("argon-scan-ctx-{}", std::process::id()));
         let manager = WorktreeManager::new(&argon_core::Paths {

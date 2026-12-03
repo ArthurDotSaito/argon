@@ -69,9 +69,11 @@ pub(super) enum WorktreeKind {
     PullRequest,
     Issue,
     Related,
+    Member,
 }
 
 const RELATED_DIR_PREFIX: &str = "rel";
+const MEMBER_DIR_PREFIX: &str = "rel-pr";
 const CONTEXT_DIR_MARKER: &str = "ctx";
 const SNAPSHOT_MARKER: &str = "sha";
 const SNAPSHOT_SHA_LEN: usize = 12;
@@ -84,7 +86,12 @@ impl WorktreeKind {
             WorktreeKind::PullRequest => "pr",
             WorktreeKind::Issue => "issue",
             WorktreeKind::Related => RELATED_DIR_PREFIX,
+            WorktreeKind::Member => MEMBER_DIR_PREFIX,
         }
+    }
+
+    pub(super) fn checks_out_pull_request(self) -> bool {
+        matches!(self, WorktreeKind::PullRequest | WorktreeKind::Member)
     }
 }
 
@@ -534,6 +541,32 @@ mod tests {
             worktree_dir_name(WorktreeKind::Related, None, "0190a3b2-7c1", Some("a1f0")),
             "rel-0190a3b2-7c1-a1f0"
         );
+    }
+
+    #[test]
+    fn member_worktrees_carry_the_pr_number_and_read_as_related() {
+        let name = worktree_dir_name(WorktreeKind::Member, Some(42), "0190a3b2-7c1", None);
+        assert_eq!(name, "rel-pr-42-0190a3b2-7c1");
+        assert_eq!(
+            worktree_dir_name(WorktreeKind::Member, Some(42), "0190a3b2-7c1", Some("a1f0")),
+            "rel-pr-42-0190a3b2-7c1-a1f0"
+        );
+        assert!(is_related_dir_name(&name));
+        assert!(!is_snapshot_dir_name(&name));
+        assert!(!is_context_dir_name(&name));
+        assert!(!is_snapshot_path(&Path::new("wt").join(&name)));
+        assert_ne!(
+            name,
+            worktree_dir_name(WorktreeKind::Related, None, "0190a3b2-7c1", None)
+        );
+    }
+
+    #[test]
+    fn only_pull_request_and_member_slots_check_out_the_pr_head() {
+        assert!(WorktreeKind::PullRequest.checks_out_pull_request());
+        assert!(WorktreeKind::Member.checks_out_pull_request());
+        assert!(!WorktreeKind::Issue.checks_out_pull_request());
+        assert!(!WorktreeKind::Related.checks_out_pull_request());
     }
 
     #[test]

@@ -62,6 +62,7 @@ pub const BUILDING_CONTEXT: &str = "montando contexto…";
 pub const DIFF_INLINE: &str = "Diff incluído no prompt";
 pub const DIFF_IN_WORKTREE: &str = "O agente vai ler o diff no worktree (git diff)";
 pub const LOADING_CI: &str = "buscando falhas de CI…";
+pub const READING_MEMBERS: &str = "lendo PRs relacionados…";
 pub const PREPARING_WORKTREE: &str = "preparando worktree…";
 pub const STARTING_AGENT: &str = "iniciando o agente…";
 pub const SNAPSHOT_TIMED_OUT: &str = "tempo esgotado";

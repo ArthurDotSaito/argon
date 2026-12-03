@@ -98,6 +98,18 @@ impl WorktreeManager {
             .await
     }
 
+    pub async fn prepare_member(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        session: &str,
+    ) -> Result<PathBuf> {
+        self.prepare_kind(WorktreeKind::Member, host, repo, Some(number), session)
+            .await
+            .map(|(path, _)| path)
+    }
+
     async fn prepare_default_checkout(
         &self,
         kind: WorktreeKind,
@@ -140,7 +152,7 @@ impl WorktreeManager {
 
         mirror::ensure(host, &repo, &mirror).await?;
         let (reference, branch) = match (kind, number) {
-            (WorktreeKind::PullRequest, Some(number)) => {
+            (kind, Some(number)) if kind.checks_out_pull_request() => {
                 let reference = pr_ref(number);
                 Invocation::git_authenticated(&mirror, host)
                     .args(pr_fetch_args(number, &reference))
@@ -190,6 +202,16 @@ impl WorktreeManager {
 
     pub fn planned_related_path(&self, host: &str, repo: &str, session: &str) -> Result<PathBuf> {
         self.planned_slot_path(WorktreeKind::Related, host, repo, None, session)
+    }
+
+    pub fn planned_member_path(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        session: &str,
+    ) -> Result<PathBuf> {
+        self.planned_slot_path(WorktreeKind::Member, host, repo, Some(number), session)
     }
 
     fn planned_slot_path(
@@ -501,6 +523,67 @@ mod tests {
             .planned_path("github.com", "nuria-tech/nuria-auth", 1, session)
             .unwrap();
         assert_eq!(path.parent(), pr.parent());
+    }
+
+    #[test]
+    fn planned_member_path_is_a_related_looking_slot_beside_the_repo_worktrees() {
+        let manager = manager();
+        let session = "0190a3b27c117e2f9a10";
+        let path = manager
+            .planned_member_path("github.com", "nuria-tech/nuria-auth", 7, session)
+            .unwrap();
+        assert_eq!(
+            path,
+            Path::new("data/worktrees/github.com/nuria-tech/nuria-auth/rel-pr-7-0190a3b27c11")
+        );
+        let pr = manager
+            .planned_path("github.com", "nuria-tech/nuria-auth", 7, session)
+            .unwrap();
+        assert_eq!(path.parent(), pr.parent());
+        assert_ne!(path, pr);
+        assert!(
+            manager
+                .planned_member_path("github.com", "../x", 7, session)
+                .is_err()
+        );
+        assert!(
+            manager
+                .planned_member_path("github.com", "o/r", 7, "../x")
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_member_rejects_invalid_repo_and_host_before_touching_disk() {
+        let manager = manager();
+        assert!(matches!(
+            manager.prepare_member("github.com", "../x", 7, "abc").await,
+            Err(WorktreeError::InvalidRepo(_))
+        ));
+        assert!(matches!(
+            manager.prepare_member("a/b", "o/r", 7, "abc").await,
+            Err(WorktreeError::InvalidRepo(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn discarding_a_member_slot_removes_it_like_any_session_worktree() {
+        let dir = std::env::temp_dir().join(format!("argon-member-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manager = WorktreeManager::new(&Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+        });
+        let member = manager
+            .planned_member_path("github.com", "o/r", 7, "0190a3b27c117e2f9a10")
+            .unwrap();
+        std::fs::create_dir_all(member.join("src")).unwrap();
+
+        let discarded = manager.discard(&member).await;
+
+        let gone = !member.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(discarded.is_ok() && gone);
     }
 
     #[test]
