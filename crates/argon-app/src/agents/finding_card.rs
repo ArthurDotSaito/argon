@@ -1,4 +1,6 @@
-use argon_core::{PrKey, Side};
+use std::collections::BTreeMap;
+
+use argon_core::{PrKey, PrRef, Side};
 use argon_store::FindingState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,7 +11,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, Div, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div};
 
 use super::badges::{severity_counts, severity_pill};
-use super::finding_set::{FindingEntry, SeverityCounts};
+use super::finding_set::{
+    DestinationGroup, DraftDestination, FindingEntry, SeverityCounts, group_by_destination,
+    resolve_destination,
+};
 use super::panel_labels as labels;
 use super::safe_markdown::agent_markdown;
 use super::thread_model::ThreadModel;
@@ -54,6 +59,7 @@ fn reveal_button(id: String, target: Target) -> Button {
 struct CardState {
     busy: bool,
     in_diff: Option<bool>,
+    pending: bool,
 }
 
 fn actions(
@@ -79,9 +85,10 @@ fn actions(
                     .xsmall()
                     .primary()
                     .loading(busy)
-                    .disabled(busy || outside)
-                    .on_click(move |_, _, cx| {
-                        _ = add_model.update(cx, |model, cx| model.add_finding(id, cx));
+                    .disabled(busy || outside || state.pending)
+                    .on_click(move |_, window, cx| {
+                        let window = window.window_handle();
+                        _ = add_model.update(cx, |model, cx| model.add_finding(id, window, cx));
                     }),
             )
             .child(
@@ -258,20 +265,58 @@ pub fn findings_block(
             .text_color(theme.muted_foreground)
             .child(text)
     });
-    let cards: Vec<Div> = entries
+    let origin = thread.origin_ref(cx);
+    let members = thread.members();
+    let render = |id: i64, entry: &FindingEntry| {
+        let destination =
+            resolve_destination(entry.finding.target.as_ref(), origin.as_ref(), members);
+        let in_diff = thread.finding_in_diff(&entry.finding, &destination);
+        let pending =
+            matches!(destination, DraftDestination::Unknown(_)) && !thread.members_loaded();
+        let destination_pr = match destination {
+            DraftDestination::Member { pr, .. } => pr,
+            DraftDestination::Origin | DraftDestination::Unknown(_) => pr.clone(),
+        };
+        let state = CardState {
+            busy: thread.is_finding_busy(id),
+            in_diff,
+            pending,
+        };
+        card(model.clone(), id, entry, state, &destination_pr, cx)
+    };
+    let by_id: BTreeMap<i64, &FindingEntry> = entries.iter().copied().collect();
+    let targets: Vec<(i64, Option<&PrRef>)> = entries
         .iter()
-        .map(|(id, entry)| {
-            let state = CardState {
-                busy: thread.is_finding_busy(*id),
-                in_diff: thread.finding_in_diff(&entry.finding),
-            };
-            card(model.clone(), *id, entry, state, &pr, cx)
+        .map(|(id, entry)| (*id, entry.finding.target.as_ref()))
+        .collect();
+    let groups = group_by_destination(&targets, origin.as_ref(), members);
+    let headed = DestinationGroup::is_headed(&groups);
+    let sections: Vec<Div> = groups
+        .iter()
+        .map(|group| {
+            let title = headed.then(|| {
+                let text = match group.target.as_ref().or(origin.as_ref()) {
+                    Some(target) => labels::pr_heading(target),
+                    None => labels::SESSION_PR.to_owned(),
+                };
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(text)
+            });
+            let cards: Vec<Div> = group
+                .ids
+                .iter()
+                .filter_map(|id| by_id.get(id).map(|entry| render(*id, entry)))
+                .collect();
+            v_flex().gap_2().children(title).children(cards)
         })
         .collect();
     v_flex()
         .gap_2()
         .child(heading)
         .children(empty)
-        .children(cards)
+        .children(sections)
         .children(notes)
 }

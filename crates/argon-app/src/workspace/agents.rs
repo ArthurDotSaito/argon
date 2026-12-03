@@ -180,6 +180,16 @@ impl Workspace {
         self.open_session_for(session_id, beside, window, cx);
     }
 
+    pub fn open_session_beside(
+        &mut self,
+        session_id: String,
+        subject: CenterItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_session_for(session_id, Some(subject), window, cx);
+    }
+
     fn open_session_for(
         &mut self,
         session_id: String,

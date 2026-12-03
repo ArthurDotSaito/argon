@@ -253,6 +253,31 @@ fn session_members_round_trip_in_insertion_order() {
     assert!(store.session_members("other").unwrap().is_empty());
 }
 
+#[test]
+fn all_session_members_groups_every_session_in_one_query() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    store.create_session(&new_session("s2")).unwrap();
+    store.create_session(&new_session("s3")).unwrap();
+    store
+        .save_session_members("s1", &[member("PR_a", 1, &[]), member("PR_b", 2, &[])])
+        .unwrap();
+    store
+        .save_session_members("s2", &[member("PR_b", 2, &[])])
+        .unwrap();
+    let all = store.all_session_members().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        all["s1"],
+        vec![
+            PrKey::new("github.com", "PR_a"),
+            PrKey::new("github.com", "PR_b")
+        ]
+    );
+    assert_eq!(all["s2"], vec![PrKey::new("github.com", "PR_b")]);
+    assert!(!all.contains_key("s3"));
+}
+
 fn pr(id: &str) -> PrKey {
     PrKey::new("github.com", id)
 }

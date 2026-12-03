@@ -1,4 +1,4 @@
-use argon_core::{SessionKind, Severity};
+use argon_core::{PrRef, SessionKind, Severity};
 
 use super::card_status::{CardStatus, SessionFilter};
 
@@ -37,6 +37,8 @@ pub const IGNORE: &str = "Ignorar";
 pub const IGNORED: &str = "Ignorado";
 pub const SHOW_IN_DIFF: &str = "Ver no diff";
 pub const ADDED: &str = "Adicionado à review ✓";
+pub const JOINT: &str = "conjunto";
+pub const SESSION_PR: &str = "PR da sessão";
 pub const NO_FINDINGS: &str = "O agente não reportou achados.";
 pub const SUGGESTION: &str = "sugestão";
 pub const COMPOSER_PLACEHOLDER: &str = "Pergunte ao agente…  (Ctrl+Enter envia)";
@@ -255,6 +257,21 @@ pub fn skipped_unreadable(count: usize) -> String {
         1 => "1 achado descartado (formato ilegível)".into(),
         _ => format!("{count} achados descartados (formato ilegível)"),
     }
+}
+
+pub fn pr_heading(pr: &PrRef) -> String {
+    format!("{} #{}", pr.repo, pr.number)
+}
+
+pub fn draft_created_in(pr: &PrRef) -> String {
+    format!("Rascunho criado em {}#{}", pr.repo, pr.number)
+}
+
+pub fn unknown_finding_target(pr: &PrRef) -> String {
+    format!(
+        "{}#{} não faz parte desta sessão; o rascunho não foi criado",
+        pr.repo, pr.number
+    )
 }
 
 pub fn findings_heading(count: usize) -> String {

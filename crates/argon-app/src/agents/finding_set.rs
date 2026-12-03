@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use argon_agents::SavedFinding;
-use argon_core::{DraftComment, DraftSource, Finding, PrKey, Severity};
+use argon_core::{DraftComment, DraftSource, Finding, PrKey, PrRef, ReviewMember, Severity};
 use argon_store::{FindingState, StoredFinding};
 
 const SUGGESTION_FENCE: &str = "```";
@@ -67,6 +68,12 @@ impl FindingSet {
         }
     }
 
+    pub fn targets(&self) -> impl Iterator<Item = &PrRef> {
+        self.entries
+            .values()
+            .filter_map(|entry| entry.finding.target.as_ref())
+    }
+
     pub fn get(&self, id: i64) -> Option<&FindingEntry> {
         self.entries.get(&id)
     }
@@ -87,6 +94,80 @@ impl FindingSet {
                 .values()
                 .map(|entry| (&entry.finding, entry.state)),
         )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinationGroup {
+    pub target: Option<PrRef>,
+    pub ids: Vec<i64>,
+}
+
+impl DestinationGroup {
+    pub fn is_headed(groups: &[DestinationGroup]) -> bool {
+        groups.len() > 1 || groups.iter().any(|group| group.target.is_some())
+    }
+}
+
+fn other_than_origin<'a>(target: Option<&'a PrRef>, origin: Option<&PrRef>) -> Option<&'a PrRef> {
+    target.filter(|target| Some(*target) != origin)
+}
+
+pub fn group_by_destination(
+    entries: &[(i64, Option<&PrRef>)],
+    origin: Option<&PrRef>,
+    members: &[ReviewMember],
+) -> Vec<DestinationGroup> {
+    let mut groups: Vec<DestinationGroup> = Vec::new();
+    for (id, target) in entries {
+        let target = other_than_origin(*target, origin).cloned();
+        match groups.iter_mut().find(|group| group.target == target) {
+            Some(group) => group.ids.push(*id),
+            None => groups.push(DestinationGroup {
+                target,
+                ids: vec![*id],
+            }),
+        }
+    }
+    let rank = |group: &DestinationGroup| match &group.target {
+        None => 0,
+        Some(target) => members
+            .iter()
+            .position(|member| member.pr_ref == *target)
+            .map_or(members.len() + 1, |position| position + 1),
+    };
+    groups.sort_by_key(rank);
+    groups
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftDestination {
+    Origin,
+    Member {
+        pr: PrKey,
+        pr_ref: PrRef,
+        head_oid: Option<String>,
+        worktree: PathBuf,
+    },
+    Unknown(PrRef),
+}
+
+pub fn resolve_destination(
+    target: Option<&PrRef>,
+    origin: Option<&PrRef>,
+    members: &[ReviewMember],
+) -> DraftDestination {
+    let Some(target) = other_than_origin(target, origin) else {
+        return DraftDestination::Origin;
+    };
+    match members.iter().find(|member| member.pr_ref == *target) {
+        Some(member) => DraftDestination::Member {
+            pr: member.pr.clone(),
+            pr_ref: member.pr_ref.clone(),
+            head_oid: member.head_oid.clone(),
+            worktree: member.worktree.clone(),
+        },
+        None => DraftDestination::Unknown(target.clone()),
     }
 }
 
@@ -199,6 +280,121 @@ mod tests {
         assert_eq!(draft.source, DraftSource::Agent);
         assert_eq!(draft.session_id.as_deref(), Some("sess"));
         assert_eq!(draft.head_oid.as_deref(), Some("abc"));
+    }
+
+    fn member(repo: &str, number: u64, head: Option<&str>) -> ReviewMember {
+        ReviewMember {
+            pr: PrKey::new("github.com", format!("PR_{number}")),
+            pr_ref: PrRef::new(repo, number),
+            allowed_files: Vec::new(),
+            head_oid: head.map(str::to_owned),
+            worktree: PathBuf::from("wt"),
+        }
+    }
+
+    fn members() -> Vec<ReviewMember> {
+        vec![
+            member("org/api", 2, Some("aaa")),
+            member("org/web", 3, None),
+        ]
+    }
+
+    #[test]
+    fn groups_put_the_origin_first_then_members_in_order() {
+        let (api, web) = (PrRef::new("org/api", 2), PrRef::new("org/web", 3));
+        let entries = [
+            (1, Some(&web)),
+            (2, None),
+            (3, Some(&api)),
+            (4, Some(&web)),
+            (5, None),
+        ];
+        let groups = group_by_destination(&entries, Some(&PrRef::new("org/sdk", 1)), &members());
+        assert_eq!(
+            groups,
+            vec![
+                DestinationGroup {
+                    target: None,
+                    ids: vec![2, 5]
+                },
+                DestinationGroup {
+                    target: Some(api),
+                    ids: vec![3]
+                },
+                DestinationGroup {
+                    target: Some(web),
+                    ids: vec![1, 4]
+                },
+            ]
+        );
+        assert!(DestinationGroup::is_headed(&groups));
+    }
+
+    #[test]
+    fn groups_without_any_target_stay_a_single_unheaded_group() {
+        let entries = [(1, None), (2, None)];
+        let groups = group_by_destination(&entries, None, &members());
+        assert_eq!(
+            groups,
+            vec![DestinationGroup {
+                target: None,
+                ids: vec![1, 2]
+            }]
+        );
+        assert!(!DestinationGroup::is_headed(&groups));
+        assert!(group_by_destination(&[], None, &members()).is_empty());
+    }
+
+    #[test]
+    fn target_equal_to_the_origin_counts_as_the_origin() {
+        let origin = PrRef::new("org/sdk", 1);
+        let groups = group_by_destination(&[(1, Some(&origin)), (2, None)], Some(&origin), &[]);
+        assert_eq!(groups.len(), 1);
+        assert!(!DestinationGroup::is_headed(&groups));
+    }
+
+    #[test]
+    fn unknown_targets_go_last() {
+        let (api, ghost) = (PrRef::new("org/api", 2), PrRef::new("org/ghost", 9));
+        let groups = group_by_destination(&[(1, Some(&ghost)), (2, Some(&api))], None, &members());
+        assert_eq!(groups[0].target.as_ref(), Some(&api));
+        assert_eq!(groups[1].target.as_ref(), Some(&ghost));
+    }
+
+    #[test]
+    fn destination_picks_the_member_pr_and_head() {
+        let api = PrRef::new("org/api", 2);
+        assert_eq!(
+            resolve_destination(Some(&api), None, &members()),
+            DraftDestination::Member {
+                pr: PrKey::new("github.com", "PR_2"),
+                pr_ref: api,
+                head_oid: Some("aaa".into()),
+                worktree: PathBuf::from("wt"),
+            }
+        );
+    }
+
+    #[test]
+    fn destination_is_the_origin_without_a_target_or_with_its_own() {
+        let origin = PrRef::new("org/sdk", 1);
+        assert_eq!(
+            resolve_destination(None, Some(&origin), &members()),
+            DraftDestination::Origin
+        );
+        assert_eq!(
+            resolve_destination(Some(&origin), Some(&origin), &members()),
+            DraftDestination::Origin
+        );
+    }
+
+    #[test]
+    fn destination_outside_the_members_is_unknown() {
+        let ghost = PrRef::new("org/ghost", 9);
+        assert_eq!(
+            resolve_destination(Some(&ghost), None, &members()),
+            DraftDestination::Unknown(ghost)
+        );
     }
 
     #[test]

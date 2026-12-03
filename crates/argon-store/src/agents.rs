@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use argon_core::{AgentKind, Finding, PrKey, PrRef, ReviewMember, SessionKind};
@@ -359,6 +360,24 @@ impl Store {
             .query_map(params![session], member_from_row)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    pub fn all_session_members(&self) -> Result<HashMap<String, Vec<PrKey>>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT session_id, host, pr_id FROM agent_session_members ORDER BY rowid")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                PrKey::new(row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+            ))
+        })?;
+        let mut members: HashMap<String, Vec<PrKey>> = HashMap::new();
+        for row in rows {
+            let (session, pr) = row?;
+            members.entry(session).or_default().push(pr);
+        }
+        Ok(members)
     }
 
     pub fn sessions_for_member(&self, pr: &PrKey) -> Result<Vec<String>> {

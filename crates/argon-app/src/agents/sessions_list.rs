@@ -26,6 +26,7 @@ pub struct SessionCard {
     pub elapsed: SharedString,
     pub created_at: DateTime<Utc>,
     pub note: Option<SharedString>,
+    pub joint: bool,
     pub controls: SessionControls,
 }
 
@@ -76,6 +77,10 @@ impl Groupable for SessionCard {
 }
 
 impl SessionCard {
+    pub fn joint_mark(&self) -> Option<&'static str> {
+        self.joint.then_some(super::panel_labels::JOINT)
+    }
+
     pub fn from_thread(thread: &ThreadModel, now: DateTime<Utc>) -> Self {
         let info = thread.info();
         let note = thread
@@ -100,6 +105,7 @@ impl SessionCard {
             elapsed: duration_label(thread.elapsed(now)).into(),
             created_at: info.created_at,
             note,
+            joint: false,
             controls: SessionControls {
                 id: info.session_id.clone(),
                 status: thread.card_status(),
@@ -138,6 +144,7 @@ impl SessionCard {
             },
             created_at: row.created_at,
             note: row.failure_reason.clone().map(SharedString::from),
+            joint: false,
             controls: SessionControls {
                 id: row.id.clone(),
                 status,

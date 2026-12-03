@@ -440,7 +440,7 @@ impl Render for PrView {
                     _ => 0,
                 };
                 let extras = related_chip(count, cx).into_iter().collect();
-                let chips = session_chips(&cards, &|id| open.contains(id), extras, cx);
+                let chips = session_chips(&self.key, &cards, &|id| open.contains(id), extras, cx);
                 (header(&props, actions, chips, cx), panel)
             }
             None => (body::pr_fallback_header(cx), None),
