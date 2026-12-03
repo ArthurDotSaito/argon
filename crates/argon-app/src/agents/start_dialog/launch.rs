@@ -3,7 +3,9 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, SharedString, Window};
 
 use super::{Gathering, Load, Phase, StartDialog, app_services, fresh_session_id};
-use crate::agents::context::{plan_context, summary_context};
+use crate::agents::context::{
+    ContextOptions, GatheredMember, gather_members, plan_context, review_related, summary_context,
+};
 use crate::agents::labels;
 use crate::agents::launcher::{LaunchPrompt, LaunchRequest, LaunchStage};
 use crate::agents::launches::{LaunchState, SessionMeta};
@@ -25,6 +27,12 @@ impl StartDialog {
         self.include_ci && matches!(self.ci, Some(Load::Loading) | None)
     }
 
+    fn related_pending(&self) -> bool {
+        self.kind() == SessionKind::Review
+            && self.joint_supported
+            && matches!(self.candidates, Load::Loading)
+    }
+
     fn no_models(&self) -> Option<&'static str> {
         self.selected_option()
             .filter(|option| option.spec.models.is_empty())
@@ -43,13 +51,20 @@ impl StartDialog {
                 .as_ref()
                 .is_some_and(|preview| preview.rendered.is_ok())
             && !self.ci_pending()
+            && !self.related_pending()
             && self.session_id.is_ok()
     }
 
     pub(super) fn status(&self) -> Option<Status> {
         match &self.phase {
+            Phase::Launching(LaunchStage::ReadingMembers) => {
+                return Some(Status::Busy(labels::READING_MEMBERS.into()));
+            }
             Phase::Launching(LaunchStage::PreparingWorktree) => {
                 return Some(Status::Busy(labels::PREPARING_WORKTREE.into()));
+            }
+            Phase::Launching(LaunchStage::FetchingRelated { done, total }) => {
+                return Some(Status::Busy(labels::fetching_related(*done, *total).into()));
             }
             Phase::Launching(LaunchStage::StartingAgent) => {
                 return Some(Status::Busy(labels::STARTING_AGENT.into()));
@@ -70,6 +85,9 @@ impl StartDialog {
         if self.ci_pending() {
             return Some(Status::Busy(labels::LOADING_CI.into()));
         }
+        if self.related_pending() {
+            return Some(Status::Busy(labels::LOADING_RELATED.into()));
+        }
         if let Some(agent) = self.no_models() {
             return Some(Status::Error(labels::no_models(agent).into()));
         }
@@ -79,17 +97,37 @@ impl StartDialog {
         None
     }
 
-    fn request(&self, cx: &Context<Self>) -> Option<(LaunchRequest, SessionMeta)> {
+    fn request(
+        &self,
+        members: Vec<GatheredMember>,
+        cx: &Context<Self>,
+    ) -> Option<(LaunchRequest, SessionMeta)> {
         let option = self.selected_option()?;
-        let prompt = self.preview.as_ref()?.rendered.as_ref().ok()?;
+        self.preview.as_ref()?.rendered.as_ref().ok()?;
         let prompt = match self.context.ready()? {
             Gathering::Review(gathered) => LaunchPrompt::Review {
-                prompt: prompt.clone(),
+                template: Box::new(
+                    resolve_template(self.current_template()?, &self.all_templates).ok()?,
+                ),
+                gathered: gathered.clone(),
+                ci: self.ci_text().map(str::to_owned),
+                options: ContextOptions {
+                    include_reviews: self.include_reviews,
+                    include_ci: self.include_ci,
+                },
+                paths: self.review_paths(cx),
+                max_diff_chars: self.config.review.max_diff_chars,
+                related: review_related(
+                    &self.config.review,
+                    self.subject.host(),
+                    self.subject.repo(),
+                ),
                 allowed_files: gathered
                     .files
                     .iter()
                     .map(|file| file.path.clone())
                     .collect(),
+                members,
             },
             Gathering::Summary(gathering) => LaunchPrompt::Summary {
                 template: Box::new(
@@ -126,6 +164,7 @@ impl StartDialog {
             model: self.model.clone()?,
             permission_mode: self.permission_mode,
             store: sessions.store(),
+            db: app_services(cx)?.store(),
             worktrees: sessions.worktrees(),
         };
         let meta = SessionMeta {
@@ -140,9 +179,36 @@ impl StartDialog {
         if !self.can_start() {
             return;
         }
-        let (Some(services), Some(sessions), Some((request, meta))) =
-            (app_services(cx), Self::sessions(cx), self.request(cx))
-        else {
+        self.joint = self.joint_selection();
+        if self.kind() != SessionKind::Review || self.joint.is_empty() {
+            self.launch(Vec::new(), cx);
+            return;
+        }
+        let Some(services) = app_services(cx) else {
+            self.phase = Phase::Failed(labels::SERVICES_UNAVAILABLE.into());
+            cx.notify();
+            return;
+        };
+        self.phase = Phase::Launching(LaunchStage::ReadingMembers);
+        let reading = gather_members(&services, &self.joint, cx);
+        self.member_task = Some(cx.spawn(async move |this, cx| {
+            let members = reading.await;
+            _ = this.update(cx, |this, cx| {
+                this.member_task = None;
+                if matches!(this.phase, Phase::Launching(LaunchStage::ReadingMembers)) {
+                    this.launch(members, cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn launch(&mut self, members: Vec<GatheredMember>, cx: &mut Context<Self>) {
+        let (Some(services), Some(sessions), Some((request, meta))) = (
+            app_services(cx),
+            Self::sessions(cx),
+            self.request(members, cx),
+        ) else {
             self.phase = Phase::Failed(labels::SERVICES_UNAVAILABLE.into());
             cx.notify();
             return;
@@ -155,6 +221,12 @@ impl StartDialog {
     }
 
     pub(super) fn cancel_start(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Launching(LaunchStage::ReadingMembers)) {
+            self.member_task = None;
+            self.phase = Phase::Cancelled;
+            cx.notify();
+            return;
+        }
         let (Some(sessions), Ok(id)) = (Self::sessions(cx), self.session_id.clone()) else {
             return;
         };
@@ -189,7 +261,7 @@ impl StartDialog {
                 self.session_id = fresh_session_id();
             }
         }
-        if self.kind() == SessionKind::Summary
+        if matches!(self.kind(), SessionKind::Summary | SessionKind::Review)
             && matches!(self.phase, Phase::Cancelled | Phase::Failed(_))
         {
             self.rerender(cx);

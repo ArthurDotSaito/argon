@@ -15,7 +15,7 @@ use crate::agents::labels::{
 };
 use crate::agents::panel_labels as labels;
 use crate::agents::session_actions::controls;
-use crate::agents::thread_model::related_label;
+use crate::agents::thread_model::{related_entry_label, snapshot_short_sha};
 use crate::bottom::duration_label;
 use crate::ui::properties;
 
@@ -105,6 +105,30 @@ impl ThreadView {
                 cx,
             ))
         });
+        let related_row = |items: Vec<AnyElement>| {
+            (!items.is_empty()).then(|| {
+                properties::row(
+                    labels::PROPERTY_RELATED,
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .children(items),
+                    cx,
+                )
+            })
+        };
+        let read_heading = || {
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .text_xs()
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::BookOpen).xsmall())
+                .child(labels::READ_GROUP)
+        };
         let read = is_summary.then(|| {
             let project = project_state(
                 model.project_refreshed(),
@@ -113,7 +137,7 @@ impl ThreadView {
             let related: Vec<AnyElement> = model
                 .related_roots()
                 .iter()
-                .map(|path| text(related_label(path)))
+                .map(|path| text(related_entry_label(path)))
                 .chain(
                     model
                         .local_roots()
@@ -121,32 +145,23 @@ impl ThreadView {
                         .map(|path| text(local_folder_name(path))),
                 )
                 .collect();
-            let related = (!related.is_empty()).then(|| {
-                properties::row(
-                    labels::PROPERTY_RELATED,
-                    v_flex()
-                        .min_w_0()
-                        .gap_0p5()
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .children(related),
-                    cx,
-                )
-            });
             properties::group(cx)
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .items_center()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(IconName::BookOpen).xsmall())
-                        .child(labels::READ_GROUP),
-                )
+                .child(read_heading())
                 .child(properties::row(labels::PROPERTY_PROJECT, text(project), cx))
-                .children(related)
+                .children(related_row(related))
         });
+        let review_read = (info.kind == SessionKind::Review)
+            .then(|| {
+                let related: Vec<AnyElement> = model
+                    .related_roots()
+                    .iter()
+                    .filter(|path| snapshot_short_sha(path).is_some())
+                    .map(|path| text(related_entry_label(path)))
+                    .collect();
+                related_row(related)
+            })
+            .flatten()
+            .map(|row| properties::group(cx).child(read_heading()).child(row));
         properties::panel(cx)
             .id("agent-session-properties")
             .overflow_y_scroll()
@@ -154,6 +169,7 @@ impl ThreadView {
             .child(agent)
             .children(findings)
             .children(read)
+            .children(review_read)
             .child(div().flex_1())
             .children(self.actions(cx))
     }

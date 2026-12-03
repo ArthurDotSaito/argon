@@ -10,10 +10,14 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Context, Div, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui_kit::{
+    App, Context, Div, ElementId, ParentElement as _, SharedString, Styled as _, div, px,
+};
 
+use super::joint::{MAX_CHECKED, can_check, checked_count};
 use super::{Gathering, Load, StartDialog, open_project, open_settings};
 use crate::agents::labels;
+use crate::pr::related::origin_label;
 use crate::project::labels as project_labels;
 
 const FIELD_LABEL_WIDTH: f32 = 72.;
@@ -290,7 +294,7 @@ impl StartDialog {
             }
             _ => None,
         };
-        h_flex()
+        let row = h_flex()
             .w_full()
             .gap_2()
             .items_start()
@@ -316,7 +320,73 @@ impl StartDialog {
                         labels::DRAFTS_ONLY_HINT,
                         cx,
                     )),
-            )
+            );
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(row)
+            .children(self.joint_block(cx))
+    }
+
+    fn joint_block(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let muted = cx.theme().muted_foreground;
+        let (body, trailing) = match &self.candidates {
+            Load::Loading => (v_flex().child(note(labels::LOADING_RELATED, muted)), None),
+            Load::Failed(_) => return None,
+            Load::Ready(candidates) if candidates.is_empty() => return None,
+            Load::Ready(candidates) => {
+                let template_blocks = self.current_template().is_some() && !self.joint_supported;
+                let checked = checked_count(candidates);
+                let rows = candidates.iter().enumerate().map(|(ix, candidate)| {
+                    let entity = cx.entity().downgrade();
+                    let enabled =
+                        !template_blocks && !self.is_launching() && can_check(candidates, ix);
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Checkbox::new(ElementId::NamedInteger("ai-joint".into(), ix as u64))
+                                .label(labels::joint_candidate(&candidate.pr))
+                                .checked(candidate.checked)
+                                .disabled(!enabled)
+                                .small()
+                                .on_click(move |on, _, cx| {
+                                    _ = entity
+                                        .update(cx, |this, cx| this.set_joint_checked(ix, *on, cx));
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(candidate.pr.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(origin_label(candidate.origin)),
+                        )
+                });
+                let hint = if template_blocks {
+                    note(labels::JOINT_UNSUPPORTED, muted)
+                } else if checked >= MAX_CHECKED && candidates.len() > MAX_CHECKED {
+                    note(labels::joint_limit_reached(MAX_CHECKED), muted)
+                } else {
+                    note(labels::JOINT_HINT, muted)
+                };
+                (
+                    v_flex().gap_1().children(rows).child(hint),
+                    (!template_blocks).then(|| labels::joint_count(checked, MAX_CHECKED)),
+                )
+            }
+        };
+        Some(block(labels::JOINT_REVIEW, trailing, body, cx))
     }
 
     fn summary_options(&self, cx: &mut Context<Self>) -> Div {

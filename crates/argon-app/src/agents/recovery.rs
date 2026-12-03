@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use argon_agents::{AgentEvent, WorktreeManager, orphan_worktrees};
+use argon_agents::{
+    AgentEvent, SnapshotRefs, WorktreeManager, is_snapshot_path, orphan_worktrees, stale_snapshots,
+};
 use argon_store::{SessionStatus, StaleWorktree, Store};
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{App, AsyncApp, Entity};
@@ -23,6 +25,7 @@ struct StaleSession {
 struct Recovered {
     stale: Vec<StaleSession>,
     known: Vec<PathBuf>,
+    referenced: Vec<PathBuf>,
 }
 
 fn stale_sessions(store: &Store, before: DateTime<Utc>) -> argon_store::Result<Vec<StaleSession>> {
@@ -39,9 +42,17 @@ fn stale_sessions(store: &Store, before: DateTime<Utc>) -> argon_store::Result<V
                     .session(&session_id)?
                     .map(|row| row.related_worktrees)
                     .unwrap_or_default();
+                let members = store
+                    .session_members(&session_id)?
+                    .into_iter()
+                    .map(|member| member.worktree);
                 Ok(StaleSession {
                     session_id,
-                    paths: std::iter::once(path).chain(related).collect(),
+                    paths: std::iter::once(path)
+                        .chain(related)
+                        .chain(members)
+                        .filter(|path| !is_snapshot_path(path))
+                        .collect(),
                     archive,
                 })
             },
@@ -57,6 +68,7 @@ fn recover_store(store: &mut Store) -> argon_store::Result<Recovered> {
     Ok(Recovered {
         stale: stale_sessions(store, Utc::now() - STALE_AFTER)?,
         known: store.worktree_paths()?,
+        referenced: store.unarchived_related_worktrees()?,
     })
 }
 
@@ -86,6 +98,13 @@ async fn remove_stale(worktrees: &WorktreeManager, store: &StoreHandle, stale: V
         if failed {
             continue;
         }
+        let id = session_id.clone();
+        let cleared = store
+            .call(move |store| store.clear_related_worktrees(&id))
+            .await;
+        if let Err(error) = flatten(cleared) {
+            tracing::warn!(session = %session_id, %error, "failed to release related snapshots");
+        }
         if archive {
             let id = session_id.clone();
             let stored = store
@@ -99,12 +118,25 @@ async fn remove_stale(worktrees: &WorktreeManager, store: &StoreHandle, stale: V
     }
 }
 
-async fn remove_orphans(worktrees: &WorktreeManager, known: Vec<PathBuf>, started: SystemTime) {
+async fn remove_orphans(
+    worktrees: &WorktreeManager,
+    known: Vec<PathBuf>,
+    referenced: Vec<PathBuf>,
+    started: SystemTime,
+) {
     let scanner = worktrees.clone();
-    let Ok(found) = tokio::task::spawn_blocking(move || scanner.scan()).await else {
+    let scanned = tokio::task::spawn_blocking(move || {
+        let mut found = scanner.scan();
+        found.extend(scanner.scan_contexts());
+        let orphans = orphan_worktrees(&found, &known, started);
+        let snapshots = stale_snapshots(&found, &SnapshotRefs::new(&referenced), started);
+        (orphans, snapshots)
+    })
+    .await;
+    let Ok((orphans, snapshots)) = scanned else {
         return;
     };
-    for path in orphan_worktrees(&found, &known, started) {
+    for path in orphans {
         match worktrees.discard(&path).await {
             Ok(()) => tracing::info!(
                 path = %path.display(),
@@ -113,6 +145,7 @@ async fn remove_orphans(worktrees: &WorktreeManager, known: Vec<PathBuf>, starte
             Err(error) => tracing::warn!(path = %path.display(), %error, "failed to remove orphan"),
         }
     }
+    worktrees.remove_snapshots(&snapshots).await;
 }
 
 fn reload_catalog(cx: &AsyncApp) {
@@ -140,7 +173,7 @@ impl AgentSessions {
             reload_catalog(cx);
             let job = async move {
                 remove_stale(&worktrees, &store, recovered.stale).await;
-                remove_orphans(&worktrees, recovered.known, started).await;
+                remove_orphans(&worktrees, recovered.known, recovered.referenced, started).await;
             };
             _ = services.spawn_runtime(job).await;
             reload_catalog(cx);
@@ -211,6 +244,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stale_sessions_include_the_member_worktrees() {
+        let mut store = finished_store(Vec::new());
+        store
+            .save_session_members(
+                "s1",
+                &[argon_core::ReviewMember {
+                    pr: argon_core::PrKey::new("github.com", "PR_2"),
+                    pr_ref: argon_core::PrRef::new("acme/web", 2),
+                    allowed_files: Vec::new(),
+                    head_oid: None,
+                    worktree: PathBuf::from(r"C:\wt\member-2"),
+                }],
+            )
+            .unwrap();
+        let stale = stale_sessions(&store, Utc::now() + TimeDelta::days(1)).unwrap();
+        assert_eq!(
+            stale[0].paths,
+            [
+                PathBuf::from(r"C:\wt\pr-1"),
+                PathBuf::from(r"C:\wt\member-2")
+            ]
+        );
+    }
     #[test]
     fn cleaning_finished_sessions_never_touches_a_local_folder() {
         let related = PathBuf::from(r"C:\wt\rel-a");

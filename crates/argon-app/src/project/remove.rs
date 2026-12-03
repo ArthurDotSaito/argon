@@ -54,6 +54,7 @@ fn remove(key: RepoKey, window: &mut Window, cx: &mut App) {
 fn finish_removal(key: &RepoKey, window: &mut Window, cx: &mut App) {
     config_watch::update(cx, |config| {
         related::forget_related(&mut config.review.repo_related, &key.host, &key.repo);
+        related::forget_related(&mut config.review.repo_consumers, &key.host, &key.repo);
     });
     if let Some(workspace) = Workspace::global(cx) {
         _ = workspace.update(cx, |workspace, cx| {

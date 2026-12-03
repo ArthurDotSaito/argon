@@ -429,6 +429,7 @@ fn native_ask(kind: &str, paths: &[String]) -> PermissionAsk {
         title: "Tool".to_owned(),
         paths: paths.to_vec(),
         options: native_options_for(kind),
+        subagent: None,
     }
 }
 
@@ -983,9 +984,20 @@ fn a_local_folder_is_read_and_searched_but_never_written_in_read_only_sessions()
 }
 
 #[test]
-fn a_local_folder_releases_nothing_in_a_review() {
+fn a_local_folder_releases_only_reads_in_a_review() {
     let roots = [local_root()];
-    for kind in ["read", "search", "edit", "delete", "move"] {
+    for kind in ["read", "search"] {
+        let req = request(Some(kind), &[in_local("src/lib.rs")], json!({}));
+        let decision = decide(
+            &acp_ask(&req, None),
+            &cwd(),
+            &roots,
+            PermissionMode::AcceptEdits,
+            SessionKind::Review,
+        );
+        assert!(allowed(&decision), "{kind}: {decision:?}");
+    }
+    for kind in ["edit", "delete", "move"] {
         let req = request(Some(kind), &[in_local("src/lib.rs")], json!({}));
         let decision = decide(
             &acp_ask(&req, None),
@@ -1091,10 +1103,21 @@ fn a_glob_ending_in_a_partial_name_does_not_cover_sibling_folders() {
 }
 
 #[test]
-fn read_roots_release_nothing_in_a_review() {
+fn read_roots_release_only_reads_in_a_review() {
     let roots = [related_root()];
     for mode in [PermissionMode::Supervised, PermissionMode::AcceptEdits] {
-        for kind in ["read", "search", "edit", "delete", "move", "execute"] {
+        for kind in ["read", "search"] {
+            let req = request(Some(kind), &[in_related("src/lib.rs")], json!({}));
+            let decision = decide(
+                &acp_ask(&req, None),
+                &cwd(),
+                &roots,
+                mode,
+                SessionKind::Review,
+            );
+            assert!(allowed(&decision), "{mode:?} {kind}: {decision:?}");
+        }
+        for kind in ["edit", "delete", "move", "execute"] {
             let req = request(Some(kind), &[in_related("src/lib.rs")], json!({}));
             let decision = decide(
                 &acp_ask(&req, None),
@@ -1144,5 +1167,97 @@ fn review_sessions_never_deny_and_match_the_mode_rules() {
             assert_eq!(allowed(&decision), auto, "{mode:?} {kind}: {decision:?}");
             assert_eq!(asks(&decision), !auto, "{mode:?} {kind}: {decision:?}");
         }
+    }
+}
+
+fn dispatch_ask(subagent: Option<&str>) -> PermissionAsk {
+    PermissionAsk {
+        subagent: subagent.map(str::to_owned),
+        ..native_ask("other", &[])
+    }
+}
+
+const ALL_MODES: [PermissionMode; 3] = [
+    PermissionMode::Supervised,
+    PermissionMode::AcceptEdits,
+    PermissionMode::FullAccess,
+];
+
+#[test]
+fn ndk_subagent_dispatch_in_review_is_allowed_in_every_mode() {
+    for mode in ALL_MODES {
+        let decision = decide(
+            &dispatch_ask(Some("ndk:deep-reviewer")),
+            &cwd(),
+            &[],
+            mode,
+            SessionKind::Review,
+        );
+        assert_eq!(
+            decision,
+            PermissionDecision::Allow {
+                option_id: ALLOW_ONCE.to_owned()
+            },
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn ndk_review_subagents_are_allowed_in_review() {
+    for subagent in ["ndk:reviewer", "ndk:scout", "ndk:investigator"] {
+        let decision = decide(
+            &dispatch_ask(Some(subagent)),
+            &cwd(),
+            &[],
+            PermissionMode::Supervised,
+            SessionKind::Review,
+        );
+
+        assert_eq!(
+            decision,
+            PermissionDecision::Allow {
+                option_id: ALLOW_ONCE.to_owned()
+            },
+            "{subagent}"
+        );
+    }
+}
+
+#[test]
+fn other_subagent_dispatch_in_review_asks() {
+    for subagent in [
+        Some("general-purpose"),
+        Some("deep-reviewer"),
+        Some("ndk:implementer"),
+        Some("ndk:other"),
+        None,
+    ] {
+        let decision = decide(
+            &dispatch_ask(subagent),
+            &cwd(),
+            &[],
+            PermissionMode::Supervised,
+            SessionKind::Review,
+        );
+        assert!(asks(&decision), "{subagent:?}: {decision:?}");
+    }
+}
+
+#[test]
+fn ndk_subagent_dispatch_outside_review_is_not_released_by_the_rule() {
+    for kind in [SessionKind::Summary, SessionKind::Plan] {
+        assert!(!is_ndk_review_dispatch(
+            &dispatch_ask(Some("ndk:deep-reviewer")),
+            kind
+        ));
+        let decision = decide(
+            &dispatch_ask(Some("ndk:deep-reviewer")),
+            &cwd(),
+            &[],
+            PermissionMode::FullAccess,
+            kind,
+        );
+        assert!(asks(&decision), "{kind:?}: {decision:?}");
     }
 }

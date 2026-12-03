@@ -11,7 +11,7 @@ mod pr_view;
 mod properties;
 mod readiness;
 mod readiness_card;
-mod related;
+pub(crate) mod related;
 mod session_chips;
 mod timeline_item;
 

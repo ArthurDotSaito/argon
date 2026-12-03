@@ -265,6 +265,22 @@ CREATE TABLE pr_links (
 );
 ";
 
+const REVIEW_MEMBERS: &str = "
+CREATE TABLE agent_session_members (
+    session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    pr_id TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    head_oid TEXT,
+    allowed_files TEXT NOT NULL DEFAULT '[]',
+    worktree_path TEXT NOT NULL,
+    PRIMARY KEY (session_id, pr_id)
+);
+CREATE INDEX idx_session_members_pr ON agent_session_members(host, pr_id);
+ALTER TABLE findings ADD COLUMN target_pr_id TEXT;
+";
+
 const MIGRATIONS: &[M<'static>] = &[
     M::up(INITIAL),
     M::up(COMPOSITE_PR_KEY),
@@ -278,6 +294,7 @@ const MIGRATIONS: &[M<'static>] = &[
     M::up(PR_SUMMARIES),
     M::up(SESSION_LOCAL_ROOTS),
     M::up(PR_LINKS),
+    M::up(REVIEW_MEMBERS),
 ];
 
 fn migrations() -> Migrations<'static> {
@@ -670,5 +687,31 @@ mod tests {
         );
         assert_eq!(session.repo.as_deref(), Some("acme/api"));
         assert!(session.refresh_project);
+    }
+
+    #[test]
+    fn migration_thirteen_adds_session_members_and_finding_target() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        migrations().to_version(&mut conn, 12).unwrap();
+        assert!(!names(&conn, "table").contains(&"agent_session_members".to_string()));
+        conn.execute_batch(
+            "INSERT INTO agent_sessions
+                (id, host, pr_id, agent, model, template, status, acp_session_id, created_at, updated_at)
+             VALUES ('s1', 'github.com', 'PR_1', 'codex', 'm', 't', 'completed', 'ses_1', 1, 2);
+             INSERT INTO findings (session_id, severity, path, line, side, title, body)
+             VALUES ('s1', 'high', 'a.rs', 3, 'RIGHT', 'old', 'body');",
+        )
+        .unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        assert!(names(&conn, "table").contains(&"agent_session_members".to_string()));
+        assert!(names(&conn, "index").contains(&"idx_session_members_pr".to_string()));
+        let store = Store { conn };
+        assert!(store.session_members("s1").unwrap().is_empty());
+        let findings = store.findings("s1").unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].target_pr_id, None);
     }
 }

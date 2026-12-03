@@ -205,7 +205,7 @@ fn prompt_context_respects_options() {
         include_reviews: true,
         include_ci: true,
     };
-    let ctx = prompt_context(&gathered, Some("ci"), on, 1_000);
+    let ctx = prompt_context(&gathered, Some("ci"), on, 1_000, &ReviewPaths::pending());
     assert!(ctx.diff.starts_with("diff --git a/src/a.rs"));
     assert_eq!(ctx.files, ["src/a.rs"]);
     assert_eq!(ctx.file_stats, [("src/a.rs".to_owned(), 1, 0)]);
@@ -213,11 +213,13 @@ fn prompt_context_respects_options() {
     assert_eq!(ctx.base_sha.as_deref(), Some("base999"));
     assert!(ctx.previous_reviews.contains("lia"));
     assert_eq!(ctx.ci_failures, "ci");
+    assert_eq!(ctx.diff_file, labels::REVIEW_PATH_PENDING);
+    assert_eq!(ctx.before_dir, labels::REVIEW_PATH_PENDING);
     let off = ContextOptions {
         include_reviews: false,
         include_ci: false,
     };
-    let ctx = prompt_context(&gathered, Some("ci"), off, 0);
+    let ctx = prompt_context(&gathered, Some("ci"), off, 0, &ReviewPaths::pending());
     assert!(ctx.diff.is_empty());
     assert!(ctx.previous_reviews.is_empty());
     assert!(ctx.ci_failures.is_empty());

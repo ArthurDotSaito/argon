@@ -92,6 +92,9 @@ pub fn render(
         head: detail.pr.head.clone(),
         head_sha: detail.head_oid.clone(),
         diff: unified_diff(files),
+        diff_file: String::new(),
+        before_dir: String::new(),
+        related: Vec::new(),
         files: files.iter().map(|file| file.path.clone()).collect(),
         file_stats: files
             .iter()
@@ -99,6 +102,7 @@ pub fn render(
             .collect(),
         previous_reviews: String::new(),
         ci_failures: String::new(),
+        members: Vec::new(),
     };
     Ok(render_prompt(
         &template,

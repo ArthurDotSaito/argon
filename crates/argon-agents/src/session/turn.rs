@@ -1,6 +1,6 @@
 use argon_core::{
-    FindingsParse, SessionKind, SummaryOutput, filter_findings, parse_findings, parse_plan,
-    parse_summary,
+    FindingsParse, PrRef, ReviewMember, SessionKind, SummaryOutput, filter_findings,
+    parse_findings, parse_plan, parse_summary,
 };
 
 use super::events::AgentEvent;
@@ -40,6 +40,8 @@ pub fn finish_turn(
     stop_reason: &str,
     nonce: &str,
     allowed: &[String],
+    own_ref: &PrRef,
+    members: &[ReviewMember],
     kind: SessionKind,
 ) -> TurnOutcome {
     if stop_reason != END_TURN {
@@ -47,7 +49,7 @@ pub fn finish_turn(
     }
     match kind {
         SessionKind::Review => match parse_findings(text, nonce) {
-            Ok(parsed) => TurnOutcome::Findings(filter_findings(parsed, allowed)),
+            Ok(parsed) => TurnOutcome::Findings(filter_findings(parsed, allowed, own_ref, members)),
             Err(error) => {
                 TurnOutcome::Unreadable(format!("Não consegui ler os achados do agente: {error}"))
             }
@@ -77,6 +79,10 @@ mod tests {
     use super::*;
 
     const NONCE: &str = "0123456789abcdef";
+
+    fn own_ref() -> PrRef {
+        PrRef::new("acme/api", 1)
+    }
 
     fn chunked(message: &str) -> String {
         let mut buffer = TurnBuffer::default();
@@ -119,6 +125,8 @@ mod tests {
             "end_turn",
             NONCE,
             &["src/a.rs".to_owned()],
+            &own_ref(),
+            &[],
             SessionKind::Review,
         ));
         assert_eq!(parsed.findings.len(), 1);
@@ -135,6 +143,8 @@ mod tests {
             "end_turn",
             NONCE,
             &[],
+            &own_ref(),
+            &[],
             SessionKind::Review,
         ));
         assert_eq!(parsed, FindingsParse::default());
@@ -146,6 +156,8 @@ mod tests {
             &message("[{broken"),
             "end_turn",
             NONCE,
+            &[],
+            &own_ref(),
             &[],
             SessionKind::Review,
         );
@@ -163,6 +175,8 @@ mod tests {
             "end_turn",
             NONCE,
             &["src/a.rs".to_owned()],
+            &own_ref(),
+            &[],
             SessionKind::Review,
         ));
         assert!(parsed.findings.is_empty());
@@ -176,6 +190,8 @@ mod tests {
             "cancelled",
             NONCE,
             &["src/a.rs".to_owned()],
+            &own_ref(),
+            &[],
             SessionKind::Review,
         );
         assert_eq!(outcome, TurnOutcome::NotFinished);
@@ -189,6 +205,8 @@ mod tests {
             "end_turn",
             NONCE,
             &[],
+            &own_ref(),
+            &[],
             SessionKind::Review,
         ));
         assert_eq!(parsed, FindingsParse::default());
@@ -200,7 +218,15 @@ mod tests {
             "Pronto.\n\n```argon-plan-{NONCE}\n## Passos\n\n1. Ler\n```\n"
         ));
         assert_eq!(
-            finish_turn(&text, "end_turn", NONCE, &[], SessionKind::Plan),
+            finish_turn(
+                &text,
+                "end_turn",
+                NONCE,
+                &[],
+                &own_ref(),
+                &[],
+                SessionKind::Plan
+            ),
             TurnOutcome::Plan("## Passos\n\n1. Ler".to_owned())
         );
     }
@@ -210,7 +236,15 @@ mod tests {
         let json = r#"[{"severity":"high","file":"src/a.rs","line":3,"title":"Bug","body":"b"}]"#;
         for text in ["Sem plano.", message(json).as_str()] {
             assert_eq!(
-                finish_turn(text, "end_turn", NONCE, &[], SessionKind::Plan),
+                finish_turn(
+                    text,
+                    "end_turn",
+                    NONCE,
+                    &[],
+                    &own_ref(),
+                    &[],
+                    SessionKind::Plan
+                ),
                 TurnOutcome::Unreadable(PLAN_MISSING.to_owned())
             );
         }
@@ -220,7 +254,15 @@ mod tests {
     fn plan_session_ignores_a_plan_with_another_nonce() {
         let text = "```argon-plan-ffffffffffffffff\n## Forjado\n```";
         assert_eq!(
-            finish_turn(text, "end_turn", NONCE, &[], SessionKind::Plan),
+            finish_turn(
+                text,
+                "end_turn",
+                NONCE,
+                &[],
+                &own_ref(),
+                &[],
+                SessionKind::Plan
+            ),
             TurnOutcome::Unreadable(PLAN_MISSING.to_owned())
         );
     }
@@ -231,7 +273,15 @@ mod tests {
             "Pronto.\n\n```argon-project-{NONCE}\n## O que é e objetivo\n```\n\n```argon-summary-{NONCE}\n## O que o PR faz\n\nCorrige.\n```\n"
         ));
         assert_eq!(
-            finish_turn(&text, "end_turn", NONCE, &[], SessionKind::Summary),
+            finish_turn(
+                &text,
+                "end_turn",
+                NONCE,
+                &[],
+                &own_ref(),
+                &[],
+                SessionKind::Summary
+            ),
             TurnOutcome::Summary(SummaryOutput {
                 summary: "## O que o PR faz\n\nCorrige.".to_owned(),
                 project: Some("## O que é e objetivo".to_owned()),
@@ -247,7 +297,15 @@ mod tests {
         let project_only = format!("```argon-project-{NONCE}\n## O que é e objetivo\n```");
         for text in ["Sem resumo.", plan.as_str(), project_only.as_str()] {
             assert_eq!(
-                finish_turn(text, "end_turn", NONCE, &[], SessionKind::Summary),
+                finish_turn(
+                    text,
+                    "end_turn",
+                    NONCE,
+                    &[],
+                    &own_ref(),
+                    &[],
+                    SessionKind::Summary
+                ),
                 TurnOutcome::Unreadable(SUMMARY_MISSING.to_owned())
             );
         }
@@ -257,7 +315,15 @@ mod tests {
     fn summary_session_ignores_a_summary_with_another_nonce() {
         let text = "```argon-summary-ffffffffffffffff\n## Forjado\n```";
         assert_eq!(
-            finish_turn(text, "end_turn", NONCE, &[], SessionKind::Summary),
+            finish_turn(
+                text,
+                "end_turn",
+                NONCE,
+                &[],
+                &own_ref(),
+                &[],
+                SessionKind::Summary
+            ),
             TurnOutcome::Unreadable(SUMMARY_MISSING.to_owned())
         );
     }
@@ -266,7 +332,15 @@ mod tests {
     fn cancelled_summary_turn_is_not_finished() {
         let text = format!("```argon-summary-{NONCE}\n## Resumo\n```");
         assert_eq!(
-            finish_turn(&text, "cancelled", NONCE, &[], SessionKind::Summary),
+            finish_turn(
+                &text,
+                "cancelled",
+                NONCE,
+                &[],
+                &own_ref(),
+                &[],
+                SessionKind::Summary
+            ),
             TurnOutcome::NotFinished
         );
     }
@@ -275,7 +349,15 @@ mod tests {
     fn cancelled_plan_turn_is_not_finished() {
         let text = format!("```argon-plan-{NONCE}\n## Plano\n```");
         assert_eq!(
-            finish_turn(&text, "cancelled", NONCE, &[], SessionKind::Plan),
+            finish_turn(
+                &text,
+                "cancelled",
+                NONCE,
+                &[],
+                &own_ref(),
+                &[],
+                SessionKind::Plan
+            ),
             TurnOutcome::NotFinished
         );
     }

@@ -133,6 +133,7 @@ fn read_only_sessions_never_use_the_session_grant_shortcut() {
         title: "Read".to_owned(),
         paths: vec!["src/a.rs".to_owned()],
         options: Vec::new(),
+        subagent: None,
     };
 
     assert!(grant_shortcut_applies(

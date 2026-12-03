@@ -5,12 +5,14 @@ use std::sync::Arc;
 use minijinja::value::{Enumerator, Object, ObjectRepr, Value};
 use minijinja::{Environment, Template, UndefinedBehavior, context};
 
-use super::{PromptError, PromptTemplate};
+use super::summary::{related_lines, single_line};
+use super::{PromptError, PromptTemplate, RelatedRepo};
+use crate::redact::redact_text;
 
 #[cfg(test)]
 mod tests;
 
-const KNOWN_VARIABLES: [&str; 20] = [
+const KNOWN_VARIABLES: [&str; 24] = [
     "pr",
     "pr.title",
     "pr.number",
@@ -27,6 +29,10 @@ const KNOWN_VARIABLES: [&str; 20] = [
     "head",
     "diff",
     "diff_mode",
+    "diff_file",
+    "before_dir",
+    "related",
+    "members",
     "files",
     "previous_reviews",
     "ci_failures",
@@ -58,10 +64,30 @@ pub struct PromptContext {
     pub head: String,
     pub head_sha: String,
     pub diff: String,
+    pub diff_file: String,
+    pub before_dir: String,
+    pub related: Vec<RelatedRepo>,
     pub files: Vec<String>,
     pub file_stats: Vec<(String, u32, u32)>,
     pub previous_reviews: String,
     pub ci_failures: String,
+    pub members: Vec<MemberContext>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberContext {
+    pub repo: String,
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub body: String,
+    pub base: String,
+    pub head: String,
+    pub head_sha: String,
+    pub worktree: String,
+    pub diff_file: String,
+    pub before_dir: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +190,43 @@ pub(super) fn fresh_nonce(
     }
 }
 
+fn member_untrusted(members: &[MemberContext]) -> Vec<&str> {
+    members
+        .iter()
+        .flat_map(|member| {
+            [
+                member.title.as_str(),
+                member.head.as_str(),
+                member.body.as_str(),
+                member.url.as_str(),
+                member.error.as_deref().unwrap_or_default(),
+            ]
+        })
+        .collect()
+}
+
+fn member_values(members: &[MemberContext]) -> Vec<Value> {
+    members
+        .iter()
+        .map(|member| {
+            context! {
+                repo => member.repo,
+                number => member.number,
+                url => member.url,
+                title => member.title,
+                body => member.body,
+                base => member.base,
+                head => member.head,
+                head_sha => member.head_sha,
+                worktree => member.worktree,
+                diff_file => member.diff_file,
+                before_dir => member.before_dir,
+                error => member.error.as_deref().map(|error| single_line(&redact_text(error))).unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
 fn unknown_variable(template: &Template<'_, '_>, known_variables: &[&str]) -> Option<String> {
     let known: HashSet<&str> = known_variables.iter().copied().collect();
     template
@@ -210,18 +273,17 @@ pub fn render_prompt(
     let compiled = compile(&env, template, &KNOWN_VARIABLES)?;
     let files = file_lines(ctx);
     let joined_files = files.join("\n");
-    let nonce = fresh_nonce(
-        &[
-            &ctx.pr_title,
-            &ctx.pr_body,
-            &ctx.head,
-            &ctx.diff,
-            &joined_files,
-            &ctx.previous_reviews,
-            &ctx.ci_failures,
-        ],
-        random_nonce,
-    )?;
+    let mut untrusted = vec![
+        ctx.pr_title.as_str(),
+        ctx.pr_body.as_str(),
+        ctx.head.as_str(),
+        ctx.diff.as_str(),
+        joined_files.as_str(),
+        ctx.previous_reviews.as_str(),
+        ctx.ci_failures.as_str(),
+    ];
+    untrusted.extend(member_untrusted(&ctx.members));
+    let nonce = fresh_nonce(&untrusted, random_nonce)?;
     let inline = diff_fits_inline(&ctx.diff, max_diff_chars);
     let previous_reviews = truncate_with_notice(
         &ctx.previous_reviews,
@@ -247,6 +309,10 @@ pub fn render_prompt(
         head => ctx.head,
         diff => if inline { ctx.diff.as_str() } else { "" },
         diff_mode => if inline { DIFF_MODE_INLINE } else { DIFF_MODE_WORKTREE },
+        diff_file => ctx.diff_file,
+        before_dir => ctx.before_dir,
+        related => related_lines(&ctx.related),
+        members => member_values(&ctx.members),
         files => Value::from_object(TextList(files)),
         previous_reviews => previous_reviews,
         ci_failures => truncate_with_notice(

@@ -1,16 +1,37 @@
 use argon_agents::SessionError;
-use argon_core::PermissionMode;
+use argon_core::{PermissionMode, PrKey, PrRef, SessionKind};
 use argon_store::FindingState;
-use gpui_kit::{Context, SharedString};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Context, SharedString};
 
 use super::{ThreadEvent, ThreadModel};
 use crate::agents::SessionCatalog;
-use crate::agents::finding_set::draft_for;
+use crate::agents::finding_set::{DraftDestination, draft_for, resolve_destination};
 use crate::agents::panel_labels as labels;
 use crate::agents::sessions::AgentSessions;
 use crate::agents::transcript::PermissionState;
 use crate::review::DraftsBus;
 use crate::services::flatten;
+use crate::workspace::{Workspace, subject_item};
+
+fn draft_created_toast(target: &PrRef, pr: PrKey) -> Notification {
+    Notification::success(labels::draft_created_in(target)).on_click(
+        move |_, window, cx: &mut App| {
+            let Some(workspace) = Workspace::global(cx) else {
+                return;
+            };
+            let item = subject_item(pr.clone(), SessionKind::Review);
+            _ = workspace.update(cx, |workspace, cx| {
+                workspace.open_item(item, false, window, cx)
+            });
+        },
+    )
+}
+
+fn push_toast(window: AnyWindowHandle, note: Notification, cx: &mut AsyncApp) {
+    _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
+}
 
 impl ThreadModel {
     fn fail_action(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -138,13 +159,43 @@ impl ThreadModel {
         .detach();
     }
 
-    pub fn add_finding(&mut self, id: i64, cx: &mut Context<Self>) {
+    pub fn add_finding(&mut self, id: i64, window: AnyWindowHandle, cx: &mut Context<Self>) {
         let Some(entry) = self.findings.get(id).cloned() else {
             return;
         };
-        if self.finding_in_diff(&entry.finding) == Some(false) {
+        let origin = self.origin_ref(cx);
+        let destination = resolve_destination(
+            entry.finding.target.as_ref(),
+            origin.as_ref(),
+            &self.members,
+        );
+        if matches!(destination, DraftDestination::Unknown(_)) && !self.members_loaded {
             return;
         }
+        if self.finding_in_diff(&entry.finding, &destination) == Some(false) {
+            return;
+        }
+        let (pr, known_head, worktree, toast_target) = match destination {
+            DraftDestination::Origin => (
+                self.info.pr.clone(),
+                self.info.head_oid.clone(),
+                self.info.worktree.clone(),
+                None,
+            ),
+            DraftDestination::Member {
+                pr,
+                pr_ref,
+                head_oid,
+                worktree,
+            } => (pr, head_oid, Some(worktree), Some(pr_ref)),
+            DraftDestination::Unknown(target) => {
+                let note = Notification::error(labels::unknown_finding_target(&target));
+                cx.spawn(async move |_, cx| push_toast(window, note, cx))
+                    .detach();
+                return;
+            }
+        };
+        let toast = toast_target.map(|target| draft_created_toast(&target, pr.clone()));
         let Some(services) = self.services.clone() else {
             self.fail_action(labels::SERVICES_UNAVAILABLE, cx);
             return;
@@ -154,17 +205,12 @@ impl ThreadModel {
         }
         cx.notify();
         let worktrees = AgentSessions::global(cx).map(|sessions| sessions.read(cx).worktrees());
-        let known_head = self.info.head_oid.clone();
-        let head = self
-            .info
-            .worktree
-            .clone()
+        let head = worktree
             .zip(worktrees)
             .filter(|_| known_head.is_none())
             .map(|(path, worktrees)| {
                 services.spawn_runtime(async move { worktrees.head_oid(&path).await })
             });
-        let pr = self.info.pr.clone();
         let session = self.info.session_id.clone();
         let store = services.store();
         cx.spawn(async move |this, cx| {
@@ -188,11 +234,15 @@ impl ThreadModel {
                     .call(move |store| store.add_agent_draft(&draft, id).map(drop))
                     .await,
             );
+            let created = result.is_ok();
             _ = this.update(cx, |this, cx| {
                 this.busy_findings.remove(&id);
                 this.finish_finding(id, FindingState::Added, result, cx);
                 DraftsBus::notify(pr, cx);
             });
+            if let Some(note) = toast.filter(|_| created) {
+                push_toast(window, note, cx);
+            }
         })
         .detach();
     }

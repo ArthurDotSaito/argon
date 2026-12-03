@@ -16,6 +16,15 @@ impl PrRef {
         }
     }
 
+    pub fn parse_short(text: &str) -> Option<PrRef> {
+        let (repo, number) = text.trim().split_once('#')?;
+        if !is_repo_full_name(repo) || !number.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let number = number.parse::<u64>().ok().filter(|&n| n > 0)?;
+        Some(PrRef::new(repo, number))
+    }
+
     pub fn parse_url(text: &str, host: &str) -> Option<PrRef> {
         let rest = strip_prefix_ignore_case(text, "https://")?;
         let rest = strip_prefix_ignore_case(rest, host)?.strip_prefix('/')?;
@@ -212,6 +221,36 @@ mod tests {
 
     fn refs(body: &str) -> Vec<PrRef> {
         body_pr_refs(body, "github.com", &own())
+    }
+
+    #[test]
+    fn parse_short_accepts_owner_repo_number_and_lowercases() {
+        assert_eq!(
+            PrRef::parse_short("  Nuria-Tech/Web#88 "),
+            Some(PrRef::new("nuria-tech/web", 88))
+        );
+    }
+
+    #[test]
+    fn parse_short_rejects_malformed_text() {
+        for text in [
+            "",
+            "web#1",
+            "a/b",
+            "a/b#",
+            "a/b#0",
+            "a/b#-1",
+            "a/b#1x",
+            "a/b#99999999999999999999999",
+            "#12",
+            "a/b #1",
+            "a/b# 1",
+            "a/b#+1",
+            "a/b/c#1",
+            "https://github.com/a/b/pull/1",
+        ] {
+            assert_eq!(PrRef::parse_short(text), None, "{text}");
+        }
     }
 
     #[test]

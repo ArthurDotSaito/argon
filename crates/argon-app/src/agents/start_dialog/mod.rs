@@ -1,5 +1,6 @@
 mod cards;
 mod fields;
+mod joint;
 mod launch;
 mod loaders;
 mod models;
@@ -23,12 +24,14 @@ use gpui_kit::{
     UniformListScrollHandle, Window, px,
 };
 
+use self::joint::JointCandidate;
 use super::context::{Gathered, SummaryGathering};
 use super::detection::AgentOption;
 use super::launcher::LaunchStage;
 use super::sessions::AgentSessions;
 use crate::actions::OpenSettings;
 use crate::agents::choice::{Choice, permission_choices_for};
+use crate::pr::related::{RelatedPr, RelatedPrs};
 use crate::project;
 use crate::services::{AppServices, Services};
 
@@ -36,9 +39,16 @@ const DIALOG_WIDTH: f32 = 980.;
 
 type ChoiceSelect = Entity<SelectState<Vec<Choice>>>;
 
+pub enum RelatedSource {
+    Ready(Vec<RelatedPr>),
+    Loading(Entity<RelatedPrs>),
+    Unavailable,
+}
+
 pub struct ReviewTarget {
     pub pr: PullRequest,
     pub detail: Option<PrDetail>,
+    pub related: RelatedSource,
 }
 
 pub struct SummaryTarget {
@@ -163,6 +173,10 @@ pub struct StartDialog {
     include_ci: bool,
     refresh_project: bool,
     context: Load<Gathering>,
+    joint: Vec<PullRequest>,
+    candidates: Load<Vec<JointCandidate>>,
+    joint_supported: bool,
+    member_task: Option<Task<()>>,
     ci: Option<Load<String>>,
     preview: Option<Preview>,
     render_epoch: u64,
@@ -282,6 +296,10 @@ impl StartDialog {
             permission_select,
             template_select,
             context: Load::Loading,
+            joint: Vec::new(),
+            candidates: Load::Ready(Vec::new()),
+            joint_supported: false,
+            member_task: None,
             ci: None,
             preview: None,
             render_epoch: 0,

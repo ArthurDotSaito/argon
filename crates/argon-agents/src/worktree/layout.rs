@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::error::{Result, WorktreeError};
 
@@ -69,9 +69,16 @@ pub(super) enum WorktreeKind {
     PullRequest,
     Issue,
     Related,
+    Member,
 }
 
 const RELATED_DIR_PREFIX: &str = "rel";
+const MEMBER_DIR_PREFIX: &str = "rel-pr";
+const CONTEXT_DIR_MARKER: &str = "ctx";
+const SNAPSHOT_MARKER: &str = "sha";
+const SNAPSHOT_SHA_LEN: usize = 12;
+const MIN_SHA_LEN: usize = 7;
+const MAX_SHA_LEN: usize = 64;
 
 impl WorktreeKind {
     fn dir_prefix(self) -> &'static str {
@@ -79,7 +86,12 @@ impl WorktreeKind {
             WorktreeKind::PullRequest => "pr",
             WorktreeKind::Issue => "issue",
             WorktreeKind::Related => RELATED_DIR_PREFIX,
+            WorktreeKind::Member => MEMBER_DIR_PREFIX,
         }
+    }
+
+    pub(super) fn checks_out_pull_request(self) -> bool {
+        matches!(self, WorktreeKind::PullRequest | WorktreeKind::Member)
     }
 }
 
@@ -87,6 +99,90 @@ pub(crate) fn is_related_dir_name(name: &str) -> bool {
     name.strip_prefix(RELATED_DIR_PREFIX)
         .and_then(|rest| rest.strip_prefix('-'))
         .is_some_and(|rest| !rest.is_empty())
+}
+
+pub(super) fn context_dir_name(session_prefix: &str) -> String {
+    format!("{RELATED_DIR_PREFIX}-{CONTEXT_DIR_MARKER}-{session_prefix}")
+}
+
+pub(super) fn is_context_dir_name(name: &str) -> bool {
+    name.strip_prefix(RELATED_DIR_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_prefix(CONTEXT_DIR_MARKER))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+pub(super) fn snapshot_dir_name(sha: &str) -> Option<String> {
+    (is_commit_sha(sha) && sha.len() >= SNAPSHOT_SHA_LEN).then(|| {
+        format!(
+            "{RELATED_DIR_PREFIX}-{SNAPSHOT_MARKER}-{}",
+            sha[..SNAPSHOT_SHA_LEN].to_ascii_lowercase()
+        )
+    })
+}
+
+pub(crate) fn is_snapshot_dir_name(name: &str) -> bool {
+    name.strip_prefix(RELATED_DIR_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_prefix(SNAPSHOT_MARKER))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|sha| {
+            sha.len() == SNAPSHOT_SHA_LEN
+                && sha
+                    .chars()
+                    .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch))
+        })
+}
+
+pub fn is_snapshot_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_snapshot_dir_name)
+}
+
+pub(super) fn is_commit_sha(sha: &str) -> bool {
+    (MIN_SHA_LEN..=MAX_SHA_LEN).contains(&sha.len()) && sha.chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+pub(super) fn relative_repo_path(path: &str) -> Option<PathBuf> {
+    let relative = Path::new(path);
+    let plain = !path.is_empty()
+        && relative.components().all(|part| match part {
+            Component::Normal(name) => name.to_str().is_some_and(is_portable_segment),
+            _ => false,
+        });
+    plain.then(|| relative.to_path_buf())
+}
+
+fn is_portable_segment(segment: &str) -> bool {
+    const FORBIDDEN: [char; 7] = ['<', '>', ':', '"', '|', '?', '*'];
+    let stem = segment.split('.').next().unwrap_or_default();
+    !segment.contains(FORBIDDEN)
+        && !segment.ends_with(['.', ' '])
+        && !segment.chars().any(char::is_control)
+        && !is_device_name(stem)
+}
+
+fn is_device_name(stem: &str) -> bool {
+    let lower = stem.trim_end().to_ascii_lowercase();
+    if RESERVED_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    let numbered = |prefix: &str| {
+        lower
+            .strip_prefix(prefix)
+            .is_some_and(|digit| matches!(digit.as_bytes(), [b'1'..=b'9']))
+    };
+    numbered("com") || numbered("lpt")
+}
+
+pub(super) fn is_direct_context_child(root: &Path, path: &Path) -> bool {
+    path.parent() == Some(root)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_context_dir_name)
 }
 
 pub(super) fn worktree_dir_name(
@@ -124,7 +220,7 @@ pub(super) fn parse_default_branch(ls_remote_output: &str) -> Option<String> {
     is_fetchable_branch(branch).then(|| branch.to_string())
 }
 
-fn is_fetchable_branch(branch: &str) -> bool {
+pub(super) fn is_fetchable_branch(branch: &str) -> bool {
     const FORBIDDEN: [char; 7] = [':', '?', '*', '[', '\\', '~', '^'];
     !branch.is_empty()
         && !branch.starts_with('-')
@@ -305,6 +401,88 @@ mod tests {
     }
 
     #[test]
+    fn context_dir_name_is_a_valid_related_dir_name() {
+        let name = context_dir_name("0190a3b2-7c1");
+        assert_eq!(name, "rel-ctx-0190a3b2-7c1");
+        assert!(is_related_dir_name(&name));
+        assert!(is_context_dir_name(&name));
+        for other in [
+            "rel-0190a3b2-7c1",
+            "rel-ctx-",
+            "rel-ctx",
+            "pr-1-ctx-abc",
+            "ctx-abc",
+        ] {
+            assert!(!is_context_dir_name(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn commit_shas_are_hex_only() {
+        assert!(is_commit_sha("0190a3b27c117e2f9a10123456789abcdef01234"));
+        assert!(is_commit_sha("abcdef1"));
+        for sha in ["", "abc", "--help", "main", "abcdef1^{commit}", "abcdeg1"] {
+            assert!(!is_commit_sha(sha), "{sha}");
+        }
+    }
+
+    #[test]
+    fn repo_paths_must_stay_inside_the_target_folder() {
+        assert_eq!(
+            relative_repo_path("src/api/mod.rs"),
+            Some(Path::new("src").join("api").join("mod.rs"))
+        );
+        for path in ["", "../x", "src/../../x", "/etc/passwd", "./a"] {
+            assert_eq!(relative_repo_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn repo_paths_must_be_portable_to_windows() {
+        for path in [
+            "C:x",
+            "a/b:stream",
+            "con",
+            "src/NUL.txt",
+            "aux.tar.gz",
+            "docs/Com1",
+            "lpt9.log",
+            "dir./file",
+            "file.",
+            "trail ",
+            "a/b?.rs",
+        ] {
+            assert_eq!(relative_repo_path(path), None, "{path}");
+        }
+        for path in [
+            "src/console.rs",
+            "com10",
+            "com0.txt",
+            "lpt",
+            "a b/c.rs",
+            ".github/x",
+        ] {
+            assert!(relative_repo_path(path).is_some(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_context_dir_directly_under_the_root_is_removable() {
+        let root = Path::new("data").join("sessions");
+        assert!(is_direct_context_child(&root, &root.join("rel-ctx-abc")));
+        assert!(!is_direct_context_child(&root, &root.join("rel-abc")));
+        assert!(!is_direct_context_child(
+            &root,
+            &root.join("nested").join("rel-ctx-abc")
+        ));
+        assert!(!is_direct_context_child(&root, &root));
+        assert!(!is_direct_context_child(
+            &root,
+            &Path::new("other").join("rel-ctx-abc")
+        ));
+    }
+
+    #[test]
     fn builds_mirror_dir() {
         let repos = Path::new("data").join("repos");
         assert_eq!(
@@ -363,6 +541,64 @@ mod tests {
             worktree_dir_name(WorktreeKind::Related, None, "0190a3b2-7c1", Some("a1f0")),
             "rel-0190a3b2-7c1-a1f0"
         );
+    }
+
+    #[test]
+    fn member_worktrees_carry_the_pr_number_and_read_as_related() {
+        let name = worktree_dir_name(WorktreeKind::Member, Some(42), "0190a3b2-7c1", None);
+        assert_eq!(name, "rel-pr-42-0190a3b2-7c1");
+        assert_eq!(
+            worktree_dir_name(WorktreeKind::Member, Some(42), "0190a3b2-7c1", Some("a1f0")),
+            "rel-pr-42-0190a3b2-7c1-a1f0"
+        );
+        assert!(is_related_dir_name(&name));
+        assert!(!is_snapshot_dir_name(&name));
+        assert!(!is_context_dir_name(&name));
+        assert!(!is_snapshot_path(&Path::new("wt").join(&name)));
+        assert_ne!(
+            name,
+            worktree_dir_name(WorktreeKind::Related, None, "0190a3b2-7c1", None)
+        );
+    }
+
+    #[test]
+    fn only_pull_request_and_member_slots_check_out_the_pr_head() {
+        assert!(WorktreeKind::PullRequest.checks_out_pull_request());
+        assert!(WorktreeKind::Member.checks_out_pull_request());
+        assert!(!WorktreeKind::Issue.checks_out_pull_request());
+        assert!(!WorktreeKind::Related.checks_out_pull_request());
+    }
+
+    #[test]
+    fn snapshot_dir_names_use_the_first_twelve_hex_chars_and_read_as_related() {
+        let sha = "EF2D37D3A1B2c3d4e5f60718293a4b5c6d7e8f90";
+        let name = snapshot_dir_name(sha).unwrap();
+        assert_eq!(name, "rel-sha-ef2d37d3a1b2");
+        assert!(is_related_dir_name(&name));
+        assert!(is_snapshot_dir_name(&name));
+        assert!(snapshot_dir_name("ef2d37d").is_none());
+        assert!(snapshot_dir_name("../../etc/passwd/not-a-sha-at-all").is_none());
+    }
+
+    #[test]
+    fn only_exact_snapshot_names_are_snapshots() {
+        for name in ["rel-sha-ef2d37d3a1b2", "rel-sha-000000000000"] {
+            assert!(is_snapshot_dir_name(name), "{name}");
+        }
+        for name in [
+            "rel-0190a3b27c11",
+            "rel-ctx-0190a3b27c11",
+            "rel-sha-ef2d37d3a1b",
+            "rel-sha-ef2d37d3a1b2f",
+            "rel-sha-EF2D37D3A1B2",
+            "rel-sha-ef2d37d3a1bg",
+            "pr-1-ef2d37d3a1b2",
+            "sha-ef2d37d3a1b2",
+        ] {
+            assert!(!is_snapshot_dir_name(name), "{name}");
+        }
+        assert!(is_snapshot_path(Path::new("wt/o/r/rel-sha-ef2d37d3a1b2")));
+        assert!(!is_snapshot_path(Path::new("wt/o/r/pr-1-ef2d37d3a1b2")));
     }
 
     #[test]

@@ -18,6 +18,7 @@ fn finding(title: &str, severity: Severity, side: Side) -> Finding {
         title: title.to_owned(),
         body: "corpo".to_owned(),
         suggestion: Some("let x = 1;".to_owned()),
+        target: None,
     }
 }
 
@@ -171,4 +172,80 @@ fn deleting_a_session_cascades() {
         .unwrap();
     assert!(store.events::<Event>("s1").unwrap().is_empty());
     assert!(store.findings("s1").unwrap().is_empty());
+}
+
+fn member_of(session: &str, store: &mut Store, repo: &str, number: u64, id: &str) {
+    let mut members = store.session_members(session).unwrap();
+    members.push(argon_core::ReviewMember {
+        pr: argon_core::PrKey::new("github.com", id),
+        pr_ref: PrRef::new(repo, number),
+        allowed_files: Vec::new(),
+        head_oid: None,
+        worktree: std::path::PathBuf::from(format!("C:/wt/{id}")),
+    });
+    store.save_session_members(session, &members).unwrap();
+}
+
+fn aimed_at(title: &str, repo: &str, number: u64) -> Finding {
+    Finding {
+        target: Some(PrRef::new(repo, number)),
+        ..finding(title, Severity::Low, Side::Right)
+    }
+}
+
+#[test]
+fn target_is_translated_to_the_member_pr_and_read_back_identically() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    member_of("s1", &mut store, "Acme/Api", 7, "PR_b");
+    let saved = store
+        .save_findings(
+            "s1",
+            &[
+                finding("own", Severity::High, Side::Right),
+                aimed_at("other", "ACME/api", 7),
+            ],
+        )
+        .unwrap();
+    assert_eq!(saved[0].target_pr_id, None);
+    assert_eq!(saved[0].finding.target, None);
+    assert_eq!(saved[1].target_pr_id.as_deref(), Some("PR_b"));
+    assert_eq!(saved[1].finding.target, Some(PrRef::new("acme/api", 7)));
+    assert_eq!(store.findings("s1").unwrap(), saved);
+}
+
+#[test]
+fn finding_aimed_at_a_non_member_is_not_saved() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    member_of("s1", &mut store, "acme/api", 7, "PR_b");
+    let saved = store
+        .save_findings(
+            "s1",
+            &[
+                aimed_at("wrong number", "acme/api", 8),
+                aimed_at("wrong repo", "acme/web", 7),
+                finding("own", Severity::High, Side::Right),
+            ],
+        )
+        .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].finding.title, "own");
+    assert_eq!(store.findings("s1").unwrap().len(), 1);
+}
+
+#[test]
+fn same_finding_for_different_targets_is_stored_twice_and_deduped_per_target() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    member_of("s1", &mut store, "acme/api", 7, "PR_b");
+    let batch = [
+        finding("dup", Severity::High, Side::Right),
+        aimed_at("dup", "acme/api", 7),
+    ];
+    let first = store.save_findings("s1", &batch).unwrap();
+    let again = store.save_findings("s1", &batch).unwrap();
+    assert_ne!(first[0].id, first[1].id);
+    assert_eq!(first, again);
+    assert_eq!(store.findings("s1").unwrap().len(), 2);
 }

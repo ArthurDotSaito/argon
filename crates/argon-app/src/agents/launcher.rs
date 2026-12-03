@@ -1,25 +1,40 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use argon_agents::{
-    AgentSessionHandle, AgentSpec, PreparedWorktree, SessionContext, WorktreeError,
-    WorktreeManager, start_session,
+    AgentSessionHandle, AgentSpec, BaseRef, PreparedWorktree, RepoSnapshot, SessionContext,
+    SnapshotRefs, WorktreeError, WorktreeManager, start_session,
 };
 use argon_core::{
-    PermissionMode, PlanContext, PrKey, PromptTemplate, RelatedEntry, RelatedRepo, RenderedPrompt,
-    SessionKind, SummaryContext, render_plan_prompt, render_summary_prompt,
+    PermissionMode, PlanContext, PrKey, PrRef, PromptContext, PromptTemplate, RelatedEntry,
+    RelatedRepo, RenderedPrompt, ReviewMember, SessionKind, SummaryContext, render_plan_prompt,
+    render_prompt, render_summary_prompt,
 };
+use argon_github::PrFile;
 use futures::channel::mpsc::UnboundedSender;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 
-use super::context::{local_folders, merge_related, related_repos};
+use super::context::{
+    ContextOptions, Gathered, GatheredMember, JointCheckout, JointMember, MemberCheckout,
+    ReviewPaths, admitted_members, base_file_paths, before_dir_path, diff_file_path,
+    files_without_before, joint_checkout, local_folders, member_entry, merge_related,
+    prompt_context, related_repos, snapshot_related, unavailable_related, unreadable_entry,
+    without_member_repos, write_diff_file,
+};
 use super::labels;
 use super::sink::SessionStore;
+use crate::services::{StoreHandle, flatten};
+
+const SNAPSHOT_CONCURRENCY: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchStage {
+    ReadingMembers,
     PreparingWorktree,
+    FetchingRelated { done: usize, total: usize },
     StartingAgent,
 }
 
@@ -31,8 +46,15 @@ pub enum LaunchError {
 
 pub enum LaunchPrompt {
     Review {
-        prompt: RenderedPrompt,
+        template: Box<PromptTemplate>,
+        gathered: Arc<Gathered>,
+        ci: Option<String>,
+        options: ContextOptions,
+        paths: ReviewPaths,
+        max_diff_chars: usize,
+        related: Vec<String>,
         allowed_files: Vec<String>,
+        members: Vec<GatheredMember>,
     },
     Plan {
         template: Box<PromptTemplate>,
@@ -56,6 +78,7 @@ pub struct LaunchRequest {
     pub model: String,
     pub permission_mode: PermissionMode,
     pub store: SessionStore,
+    pub db: StoreHandle,
     pub worktrees: WorktreeManager,
 }
 
@@ -83,13 +106,48 @@ impl LaunchRequest {
 
     fn planned_paths(&self) -> Result<Vec<PathBuf>, WorktreeError> {
         let mut paths = vec![self.planned_path()?];
-        if let LaunchPrompt::Summary { related, .. } = &self.prompt {
-            paths.extend(plannable_paths(&related_repos(related), |repo| {
-                self.worktrees
-                    .planned_related_path(&self.pr.host, repo, &self.session_id)
-            }));
+        match &self.prompt {
+            LaunchPrompt::Summary { related, .. } => {
+                paths.extend(plannable_paths(&related_repos(related), |repo| {
+                    self.worktrees
+                        .planned_related_path(&self.pr.host, repo, &self.session_id)
+                }));
+            }
+            LaunchPrompt::Review { .. } => {
+                paths.push(self.worktrees.planned_context_dir(&self.session_id)?);
+                paths.extend(
+                    self.joint_members()
+                        .into_iter()
+                        .filter_map(|member| member.as_ref().ok())
+                        .filter_map(|member| {
+                            self.worktrees
+                                .planned_member_path(
+                                    &self.pr.host,
+                                    &member.pr.repo,
+                                    member.pr.number,
+                                    &self.session_id,
+                                )
+                                .ok()
+                        }),
+                );
+            }
+            LaunchPrompt::Plan { .. } => {}
         }
         Ok(paths)
+    }
+
+    fn joint_members(&self) -> Vec<&GatheredMember> {
+        match &self.prompt {
+            LaunchPrompt::Review {
+                template, members, ..
+            } => admitted_members(
+                members,
+                &self.pr.host,
+                &PrRef::new(&self.repo, self.number),
+                template.supports_joint(),
+            ),
+            LaunchPrompt::Plan { .. } | LaunchPrompt::Summary { .. } => Vec::new(),
+        }
     }
 }
 
@@ -113,6 +171,7 @@ struct Checkout {
     local: Vec<PathBuf>,
     base_sha: Option<String>,
     prompt: RenderedPrompt,
+    members: Vec<ReviewMember>,
 }
 
 async fn cancelled(cancel: &mut watch::Receiver<bool>) {
@@ -161,6 +220,8 @@ fn related_entry(
                 branch: prepared.branch,
                 error: None,
                 local: false,
+                sha: None,
+                fetched_at: None,
             },
             Some(prepared.path),
         ),
@@ -171,9 +232,117 @@ fn related_entry(
                 branch: labels::PLAN_BASE_PENDING.to_owned(),
                 error: Some(error),
                 local: false,
+                sha: None,
+                fetched_at: None,
             },
             None,
         ),
+    }
+}
+
+struct SnapshotCheckout {
+    repos: Vec<RelatedRepo>,
+    snapshots: Vec<(String, RepoSnapshot)>,
+}
+
+async fn snapshot_within_timeout(
+    worktrees: &WorktreeManager,
+    host: &str,
+    repo: &str,
+) -> Result<RepoSnapshot, String> {
+    let limit = worktrees.snapshot_timeout(host, repo);
+    match tokio::time::timeout(limit, worktrees.prepare_snapshot(host, repo)).await {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(_) => Err(labels::SNAPSHOT_TIMED_OUT.to_owned()),
+    }
+}
+
+async fn prepare_snapshots(
+    worktrees: &WorktreeManager,
+    host: &str,
+    repos: &[String],
+    progress: &UnboundedSender<LaunchStage>,
+) -> SnapshotCheckout {
+    let total = repos.len();
+    let mut checkout = SnapshotCheckout {
+        repos: Vec::new(),
+        snapshots: Vec::new(),
+    };
+    if total == 0 {
+        return checkout;
+    }
+    _ = progress.unbounded_send(LaunchStage::FetchingRelated { done: 0, total });
+    let permits = Arc::new(Semaphore::new(SNAPSHOT_CONCURRENCY));
+    let mut jobs = JoinSet::new();
+    for (index, repo) in repos.iter().cloned().enumerate() {
+        let (worktrees, host, permits) = (worktrees.clone(), host.to_owned(), permits.clone());
+        jobs.spawn(async move {
+            let _permit = permits.acquire_owned().await;
+            (
+                index,
+                snapshot_within_timeout(&worktrees, &host, &repo).await,
+            )
+        });
+    }
+    let mut results: Vec<Option<Result<RepoSnapshot, String>>> =
+        repos.iter().map(|_| None).collect();
+    let mut done = 0;
+    while let Some(joined) = jobs.join_next().await {
+        done += 1;
+        match joined {
+            Ok((index, result)) => results[index] = Some(result),
+            Err(error) => tracing::warn!(%error, "snapshot task failed"),
+        }
+        _ = progress.unbounded_send(LaunchStage::FetchingRelated { done, total });
+    }
+    for (repo, result) in repos.iter().zip(results) {
+        match result.unwrap_or_else(|| Err(labels::SNAPSHOT_FAILED.to_owned())) {
+            Ok(snapshot) => {
+                checkout.repos.push(snapshot_related(repo, &snapshot));
+                checkout.snapshots.push((repo.clone(), snapshot));
+            }
+            Err(error) => {
+                tracing::warn!(%repo, %error, "related repository unavailable for the review");
+                checkout.repos.push(unavailable_related(repo, error));
+            }
+        }
+    }
+    checkout
+}
+
+async fn unarchived_related(db: &StoreHandle) -> Option<Vec<PathBuf>> {
+    match flatten(db.call(|store| store.unarchived_related_worktrees()).await) {
+        Ok(paths) => Some(paths),
+        Err(error) => {
+            tracing::warn!(%error, "could not list referenced snapshots; keeping them all");
+            None
+        }
+    }
+}
+
+async fn prune_snapshots(
+    worktrees: &WorktreeManager,
+    db: &StoreHandle,
+    host: &str,
+    snapshots: &[(String, RepoSnapshot)],
+) {
+    if snapshots.is_empty() {
+        return;
+    }
+    let Some(paths) = unarchived_related(db).await else {
+        return;
+    };
+    let Ok(referenced) = tokio::task::spawn_blocking(move || SnapshotRefs::new(&paths)).await
+    else {
+        return;
+    };
+    for (repo, snapshot) in snapshots {
+        if let Err(error) = worktrees
+            .prune_snapshots(host, repo, &snapshot.path, &referenced)
+            .await
+        {
+            tracing::warn!(%repo, %error, "failed to prune old snapshots");
+        }
     }
 }
 
@@ -206,6 +375,223 @@ async fn prepare_related(
     checkout
 }
 
+struct ReviewSource<'a> {
+    repo: &'a str,
+    number: u64,
+    files: &'a [PrFile],
+    base_sha: Option<&'a str>,
+    base_branch: &'a str,
+}
+
+impl<'a> ReviewSource<'a> {
+    fn of(gathered: &'a Gathered, repo: &'a str, number: u64) -> Self {
+        Self {
+            repo,
+            number,
+            files: &gathered.files,
+            base_sha: gathered.detail.base_oid.as_deref(),
+            base_branch: &gathered.detail.pr.base,
+        }
+    }
+
+    fn of_member(member: &'a JointMember) -> Self {
+        Self {
+            repo: &member.pr.repo,
+            number: member.pr.number,
+            files: &member.files,
+            base_sha: member.detail.base_oid.as_deref(),
+            base_branch: &member.detail.pr.base,
+        }
+    }
+}
+
+async fn write_review_context(
+    worktrees: &WorktreeManager,
+    host: &str,
+    context_dir: &Path,
+    source: ReviewSource<'_>,
+) -> Result<PathBuf, String> {
+    let unreadable = match source.base_sha {
+        None => None,
+        Some(base_sha) => {
+            let before_dir = before_dir_path(context_dir, source.repo, source.number);
+            let written = worktrees
+                .write_base_files(
+                    host,
+                    &BaseRef {
+                        repo: source.repo,
+                        number: source.number,
+                        sha: base_sha,
+                        branch: source.base_branch,
+                    },
+                    &base_file_paths(source.files),
+                    &before_dir,
+                )
+                .await;
+            match written {
+                Ok(unreadable) => {
+                    if !unreadable.is_empty() {
+                        tracing::warn!(
+                            files = unreadable.len(),
+                            "some files could not be read at the base commit"
+                        );
+                    }
+                    Some(unreadable)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "failed to write the previous file versions");
+                    None
+                }
+            }
+        }
+    };
+    let without_before = files_without_before(source.files, unreadable.as_deref());
+    let (dir, repo, number, files) = (
+        context_dir.to_path_buf(),
+        source.repo.to_owned(),
+        source.number,
+        source.files.to_vec(),
+    );
+    tokio::task::spawn_blocking(move || {
+        write_diff_file(&dir, &repo, number, &files, &without_before)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+async fn discard_member_context(context_dir: &Path, repo: &str, number: u64) {
+    let before = before_dir_path(context_dir, repo, number);
+    let diff = diff_file_path(context_dir, repo, number);
+    for removed in [
+        tokio::fs::remove_dir_all(&before).await,
+        tokio::fs::remove_file(&diff).await,
+    ] {
+        if let Err(error) = removed
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, %repo, number, "failed to remove the context of a dropped member");
+        }
+    }
+}
+
+async fn prepare_member(
+    worktrees: &WorktreeManager,
+    host: &str,
+    session: &str,
+    context_dir: &Path,
+    member: &JointMember,
+) -> Result<MemberCheckout, String> {
+    let (repo, number) = (member.pr.repo.as_str(), member.pr.number);
+    let worktree = match worktrees.prepare_member(host, repo, number, session).await {
+        Ok(worktree) => worktree,
+        Err(error) => {
+            if let Ok(planned) = worktrees.planned_member_path(host, repo, number, session) {
+                discard_worktree(worktrees, &planned).await;
+            }
+            return Err(error.to_string());
+        }
+    };
+    let prepared = async {
+        let head = worktrees
+            .head_oid(&worktree)
+            .await
+            .map_err(|error| error.to_string())?;
+        let diff_file = write_review_context(
+            worktrees,
+            host,
+            context_dir,
+            ReviewSource::of_member(member),
+        )
+        .await?;
+        Ok(MemberCheckout {
+            worktree: worktree.clone(),
+            head,
+            diff_file,
+        })
+    }
+    .await;
+    if let Err(error) = &prepared {
+        tracing::warn!(%repo, number, %error, "joint review member unavailable");
+        discard_worktree(worktrees, &worktree).await;
+        discard_member_context(context_dir, repo, number).await;
+    }
+    prepared
+}
+
+async fn prepare_members(
+    worktrees: &WorktreeManager,
+    host: &str,
+    session: &str,
+    context_dir: &Path,
+    members: &[&GatheredMember],
+) -> JointCheckout {
+    let jobs = members.iter().map(|member| async move {
+        match member {
+            Ok(member) => {
+                let checkout = prepare_member(worktrees, host, session, context_dir, member).await;
+                member_entry(member, context_dir, checkout)
+            }
+            Err(unreadable) => unreadable_entry(unreadable),
+        }
+    });
+    joint_checkout(futures::future::join_all(jobs).await)
+}
+
+async fn prepare_origin(
+    request: &LaunchRequest,
+    gathered: &Gathered,
+    context_dir: &Path,
+) -> Result<PathBuf, String> {
+    let worktrees = &request.worktrees;
+    let (host, repo, number) = (&request.pr.host, &request.repo, request.number);
+    let path = worktrees
+        .prepare(host, repo, number, &request.session_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let source = ReviewSource::of(gathered, repo, number);
+    match write_review_context(worktrees, host, context_dir, source).await {
+        Ok(_) => Ok(path),
+        Err(error) => {
+            discard_worktree(worktrees, &path).await;
+            Err(error)
+        }
+    }
+}
+
+fn warn_dropped_members(chosen: usize, admitted: usize, supports_joint: bool) {
+    if chosen == 0 {
+        return;
+    }
+    if !supports_joint {
+        tracing::warn!(
+            chosen,
+            "the review template does not support a joint review; reviewing the PR alone"
+        );
+    } else if admitted < chosen {
+        tracing::warn!(
+            chosen,
+            admitted,
+            "left related PRs out of the joint review (limit, other host or repeated)"
+        );
+    }
+}
+
+async fn save_members(
+    db: &StoreHandle,
+    session: &str,
+    members: &[ReviewMember],
+) -> Result<(), String> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    let (session, members) = (session.to_owned(), members.to_vec());
+    flatten(
+        db.call(move |store| store.save_session_members(&session, &members))
+            .await,
+    )
+}
+
 pub fn summary_prompt(
     template: &PromptTemplate,
     context: &SummaryContext,
@@ -218,6 +604,20 @@ pub fn summary_prompt(
         ..context.clone()
     };
     render_summary_prompt(template, &context)
+        .map_err(|error| labels::render_failed(&error.to_string()))
+}
+
+pub fn review_prompt(
+    template: &PromptTemplate,
+    context: &PromptContext,
+    max_diff_chars: usize,
+    related: Vec<RelatedRepo>,
+) -> Result<RenderedPrompt, String> {
+    let context = PromptContext {
+        related,
+        ..context.clone()
+    };
+    render_prompt(template, &context, max_diff_chars)
         .map_err(|error| labels::render_failed(&error.to_string()))
 }
 
@@ -235,7 +635,10 @@ pub fn plan_prompt(
         .map_err(|error| labels::render_failed(&error.to_string()))
 }
 
-async fn checkout(request: &LaunchRequest) -> Result<Checkout, String> {
+async fn checkout(
+    request: &LaunchRequest,
+    progress: &UnboundedSender<LaunchStage>,
+) -> Result<Checkout, String> {
     let worktrees = &request.worktrees;
     let (host, repo, number, session) = (
         &request.pr.host,
@@ -244,18 +647,68 @@ async fn checkout(request: &LaunchRequest) -> Result<Checkout, String> {
         &request.session_id,
     );
     match &request.prompt {
-        LaunchPrompt::Review { prompt, .. } => {
-            let path = worktrees
-                .prepare(host, repo, number, session)
-                .await
+        LaunchPrompt::Review {
+            template,
+            gathered,
+            ci,
+            options,
+            paths,
+            max_diff_chars,
+            related,
+            members,
+            ..
+        } => {
+            let context_dir = worktrees
+                .planned_context_dir(session)
                 .map_err(|error| error.to_string())?;
-            Ok(Checkout {
-                path,
-                related: Vec::new(),
-                local: Vec::new(),
-                base_sha: None,
-                prompt: prompt.clone(),
-            })
+            let admitted = request.joint_members();
+            warn_dropped_members(members.len(), admitted.len(), template.supports_joint());
+            let (origin, joint) = tokio::join!(
+                prepare_origin(request, gathered, &context_dir),
+                prepare_members(worktrees, host, session, &context_dir, &admitted),
+            );
+            let path = match origin {
+                Ok(path) => path,
+                Err(error) => {
+                    discard_worktrees(worktrees, &joint.worktrees()).await;
+                    return Err(error);
+                }
+            };
+            let member_worktrees = joint.worktrees();
+            let related = without_member_repos(related, &joint.members);
+            let snapshots = prepare_snapshots(worktrees, host, &related, progress).await;
+            let context = PromptContext {
+                members: joint.contexts,
+                ..prompt_context(gathered, ci.as_deref(), *options, *max_diff_chars, paths)
+            };
+            match review_prompt(template, &context, *max_diff_chars, snapshots.repos) {
+                Ok(prompt) => {
+                    prune_snapshots(worktrees, &request.db, host, &snapshots.snapshots).await;
+                    let roots = std::iter::once(context_dir)
+                        .chain(member_worktrees)
+                        .chain(
+                            snapshots
+                                .snapshots
+                                .into_iter()
+                                .map(|(_, snapshot)| snapshot.path),
+                        )
+                        .collect();
+                    Ok(Checkout {
+                        path,
+                        related: roots,
+                        local: Vec::new(),
+                        base_sha: None,
+                        prompt,
+                        members: joint.members,
+                    })
+                }
+                Err(error) => {
+                    discard_worktree(worktrees, &path).await;
+                    discard_worktree(worktrees, &context_dir).await;
+                    discard_worktrees(worktrees, &member_worktrees).await;
+                    Err(error)
+                }
+            }
         }
         LaunchPrompt::Summary {
             template,
@@ -282,6 +735,7 @@ async fn checkout(request: &LaunchRequest) -> Result<Checkout, String> {
                     local: local_folders(related),
                     base_sha: Some(head),
                     prompt,
+                    members: Vec::new(),
                 }),
                 Err(error) => {
                     discard_worktree(worktrees, &path).await;
@@ -302,6 +756,7 @@ async fn checkout(request: &LaunchRequest) -> Result<Checkout, String> {
                     local: Vec::new(),
                     base_sha: Some(prepared.base_sha),
                     prompt,
+                    members: Vec::new(),
                 }),
                 Err(error) => {
                     discard_worktree(worktrees, &prepared.path).await;
@@ -336,7 +791,7 @@ pub async fn launch(
         .map_err(|error| LaunchError::Failed(error.to_string()))?;
     _ = progress.unbounded_send(LaunchStage::PreparingWorktree);
     let prepare_started = Instant::now();
-    let checkout = match unless_cancelled(&mut cancel, checkout(&request)).await {
+    let checkout = match unless_cancelled(&mut cancel, checkout(&request, &progress)).await {
         None => {
             discard_worktrees(&worktrees, &planned).await;
             return Err(LaunchError::Cancelled);
@@ -368,7 +823,7 @@ pub async fn launch(
             handle.shutdown().await;
             Err(LaunchError::Cancelled)
         }
-        Some(Ok(handle)) => match handle.prompt(checkout.prompt.text.clone()) {
+        Some(Ok(handle)) => match send_prompt(&request, &checkout, &handle).await {
             Ok(()) => {
                 return Ok(Launched {
                     worktree: checkout.path,
@@ -379,13 +834,24 @@ pub async fn launch(
             }
             Err(error) => {
                 handle.shutdown().await;
-                Err(LaunchError::Failed(error.to_string()))
+                Err(LaunchError::Failed(error))
             }
         },
     };
     discard_worktree(&worktrees, &checkout.path).await;
     discard_worktrees(&worktrees, &checkout.related).await;
     outcome
+}
+
+async fn send_prompt(
+    request: &LaunchRequest,
+    checkout: &Checkout,
+    handle: &AgentSessionHandle,
+) -> Result<(), String> {
+    save_members(&request.db, &request.session_id, &checkout.members).await?;
+    handle
+        .prompt(checkout.prompt.text.clone())
+        .map_err(|error| error.to_string())
 }
 
 async fn start(request: &LaunchRequest, checkout: &Checkout) -> Result<AgentSessionHandle, String> {
@@ -417,6 +883,7 @@ async fn start(request: &LaunchRequest, checkout: &Checkout) -> Result<AgentSess
         permission_mode: request.permission_mode,
         kind: request.kind(),
         base_sha: checkout.base_sha.clone(),
+        members: checkout.members.clone(),
     };
     start_session(&request.spec, ctx, writer)
         .await
@@ -601,6 +1068,132 @@ mod tests {
             &summary_template("{{ issue.title }}"),
             &summary_context(),
             "abc123",
+            Vec::new(),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("Falha ao renderizar o prompt"));
+    }
+
+    fn review_template(body: &str) -> PromptTemplate {
+        PromptTemplate {
+            id: "review".into(),
+            name: "Review".into(),
+            kind: TemplateKind::Review,
+            body: body.into(),
+            ..PromptTemplate::default()
+        }
+    }
+
+    fn review_context() -> PromptContext {
+        PromptContext {
+            pr_title: "Slot".into(),
+            pr_number: 7,
+            pr_url: "https://github.com/acme/api/pull/7".into(),
+            pr_body: String::new(),
+            repo: "acme/api".into(),
+            base: "main".into(),
+            base_sha: None,
+            head: "fix/slot".into(),
+            head_sha: "abc".into(),
+            diff: String::new(),
+            diff_file: "diff".into(),
+            before_dir: "antes".into(),
+            related: Vec::new(),
+            files: Vec::new(),
+            file_stats: Vec::new(),
+            previous_reviews: String::new(),
+            ci_failures: String::new(),
+            members: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn review_prompt_lists_the_ready_snapshot_with_commit_and_time_and_the_unavailable_repo() {
+        let snapshot = RepoSnapshot {
+            path: PathBuf::from("wt/rel-sha-ef2d37d3a1b2"),
+            sha: "ef2d37d3a1b2c3d4e5f60718293a4b5c6d7e8f90".into(),
+            branch: "main".into(),
+            fetched_at: chrono::DateTime::from_timestamp(1_764_684_120, 0).unwrap(),
+        };
+        let ready = snapshot_related("acme/fila", &snapshot);
+        let failed = unavailable_related("acme/pacientes", "tempo esgotado".into());
+
+        let prompt = review_prompt(
+            &review_template("{{related}}"),
+            &review_context(),
+            0,
+            vec![ready, failed],
+        )
+        .unwrap();
+
+        let time = snapshot
+            .fetched_at
+            .with_timezone(&chrono::Local)
+            .format("%H:%M");
+        assert_eq!(
+            prompt.text,
+            format!(
+                "- `acme/fila` (branch `main` @ `ef2d37d` · buscado {time}): `wt/rel-sha-ef2d37d3a1b2`
+- `acme/pacientes`: indisponível (tempo esgotado)"
+            )
+        );
+    }
+
+    #[test]
+    fn review_prompt_carries_the_members_and_the_one_that_failed() {
+        let member = |repo: &str, number: u64, error: Option<&str>| argon_core::MemberContext {
+            repo: repo.into(),
+            number,
+            url: String::new(),
+            title: String::new(),
+            body: String::new(),
+            base: "main".into(),
+            head: "feat/x".into(),
+            head_sha: "abc".into(),
+            worktree: String::new(),
+            diff_file: String::new(),
+            before_dir: String::new(),
+            error: error.map(Into::into),
+        };
+        let context = PromptContext {
+            members: vec![
+                member("acme/web", 7, None),
+                member("acme/fila", 8, Some("checkout\nfalhou")),
+            ],
+            ..review_context()
+        };
+
+        let prompt = review_prompt(
+            &review_template(
+                "{% for m in members %}{{m.repo}}#{{m.number}}[{{m.error}}];{% endfor %}",
+            ),
+            &context,
+            0,
+            Vec::new(),
+        )
+        .unwrap();
+
+        assert_eq!(prompt.text, "acme/web#7[];acme/fila#8[checkout falhou];");
+    }
+
+    #[test]
+    fn review_prompt_without_related_repos_leaves_the_variable_empty() {
+        let prompt = review_prompt(
+            &review_template("[{{related}}]"),
+            &review_context(),
+            0,
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(prompt.text, "[]");
+    }
+
+    #[test]
+    fn review_prompt_reports_a_broken_template() {
+        let error = review_prompt(
+            &review_template("{{ summary.title }}"),
+            &review_context(),
+            0,
             Vec::new(),
         )
         .unwrap_err();

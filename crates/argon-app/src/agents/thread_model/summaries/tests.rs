@@ -62,6 +62,16 @@ fn case_only_matters_when_the_file_system_is_case_sensitive() {
 }
 
 #[test]
+fn a_snapshot_folder_shows_its_repository_and_short_commit() {
+    let snapshot = PathBuf::from("C:/wt/github.com/acme/fila/rel-sha-ef2d37d3a1b2");
+    assert_eq!(related_entry_label(&snapshot), "acme/fila @ ef2d37d");
+    assert_eq!(snapshot_short_sha(&snapshot).as_deref(), Some("ef2d37d"));
+    let session_slot = PathBuf::from("C:/wt/github.com/acme/fila/rel-0190a3b27c11");
+    assert_eq!(related_entry_label(&session_slot), "acme/fila");
+    assert_eq!(snapshot_short_sha(&session_slot), None);
+}
+
+#[test]
 fn the_related_label_is_the_repository_the_folder_belongs_to() {
     assert_eq!(
         related_label(&PathBuf::from(

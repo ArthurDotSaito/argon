@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::{Load, TemplatesSection};
-use crate::agents::{Choice, ContextOptions, Gathered, gather, prompt_context};
+use crate::agents::{Choice, ContextOptions, Gathered, ReviewPaths, gather, prompt_context};
 use crate::settings::labels;
 use crate::settings::recent_prs;
 use crate::settings::ui::{card, note, services};
@@ -85,6 +85,17 @@ pub fn sample_context() -> PromptContext {
         head: "feat/pagination".into(),
         head_sha: "9b1d7a3c5e2f4086a1b3c4d5e6f708192a3b4c5d".into(),
         diff: "diff --git a/src/appointments.ts b/src/appointments.ts\n--- a/src/appointments.ts\n+++ b/src/appointments.ts\n@@ -10,3 +10,5 @@\n-  return db.all();\n+  const page = await db.page(cursor, limit);\n+  return page;\n".into(),
+        diff_file: ReviewPaths::pending().diff_file,
+        before_dir: ReviewPaths::pending().before_dir,
+        related: vec![RelatedRepo {
+            repo: "exemplo/notificacoes-worker".into(),
+            path: Some("/wt/notificacoes-worker/rel-sha-1a2b3c4d5e6f".into()),
+            branch: "main".into(),
+            error: None,
+            local: false,
+            sha: Some("1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into()),
+            fetched_at: Some("14:02".into()),
+        }],
         files: vec!["src/appointments.ts".into(), "src/db.ts".into()],
         file_stats: vec![
             ("src/appointments.ts".into(), 2, 1),
@@ -92,6 +103,7 @@ pub fn sample_context() -> PromptContext {
         ],
         previous_reviews: String::new(),
         ci_failures: String::new(),
+        members: Vec::new(),
     }
 }
 
@@ -134,6 +146,8 @@ fn sample_summary_context() -> SummaryContext {
                 branch: "main".into(),
                 error: None,
                 local: false,
+                sha: None,
+                fetched_at: None,
             },
             RelatedRepo {
                 repo: "exemplo/faturamento-api".into(),
@@ -141,6 +155,8 @@ fn sample_summary_context() -> SummaryContext {
                 branch: "main".into(),
                 error: Some("repositório não encontrado".into()),
                 local: false,
+                sha: None,
+                fetched_at: None,
             },
         ],
         project_overview: None,
@@ -283,6 +299,7 @@ impl TemplatesSection {
                     None,
                     options,
                     max_diff_chars,
+                    &ReviewPaths::pending(),
                 )))
             }
             Some(Load::Failed(error)) => Err(error.clone()),

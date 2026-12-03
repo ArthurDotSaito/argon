@@ -47,6 +47,10 @@ impl Paths {
         self.data_dir.join("worktrees")
     }
 
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.data_dir.join("sessions")
+    }
+
     pub fn layout_file(&self) -> PathBuf {
         self.data_dir.join("layout.json")
     }
@@ -84,6 +88,7 @@ mod tests {
         assert_eq!(paths.db_file(), paths.data_dir.join("argon.db"));
         assert_eq!(paths.repos_dir(), paths.data_dir.join("repos"));
         assert_eq!(paths.worktrees_dir(), paths.data_dir.join("worktrees"));
+        assert_eq!(paths.sessions_dir(), paths.data_dir.join("sessions"));
         assert_eq!(paths.layout_file(), paths.data_dir.join("layout.json"));
         assert_eq!(
             paths.inbox_columns_file(),

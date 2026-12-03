@@ -52,7 +52,46 @@ impl Store {
             paths.extend(worktree.map(PathBuf::from));
             paths.extend(parse_related_worktrees(related.as_deref()));
         }
+        paths.extend(self.member_worktrees("SELECT worktree_path FROM agent_session_members", [])?);
         Ok(paths)
+    }
+
+    fn member_worktrees(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt
+            .query_map(params, |row| row.get::<_, String>(0).map(PathBuf::from))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn unarchived_related_worktrees(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT related_worktrees FROM agent_sessions
+             WHERE status <> ?1 AND related_worktrees IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map(params![SessionStatus::Archived.as_str()], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut paths: Vec<PathBuf> = rows
+            .iter()
+            .flat_map(|json| parse_related_worktrees(Some(json)))
+            .collect();
+        paths.extend(self.member_worktrees(
+            "SELECT m.worktree_path FROM agent_session_members m
+             JOIN agent_sessions s ON s.id = m.session_id WHERE s.status <> ?1",
+            params![SessionStatus::Archived.as_str()],
+        )?);
+        Ok(paths)
+    }
+
+    pub fn clear_related_worktrees(&mut self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE agent_sessions SET related_worktrees = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
     }
 
     pub fn set_session_model_label(&mut self, id: &str, label: &str) -> Result<()> {
@@ -161,6 +200,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             suggestion: None,
+            target: None,
         }
     }
 
@@ -286,6 +326,89 @@ mod tests {
                 .stale_worktrees(Utc::now() - TimeDelta::days(7))
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    fn session_with_member(store: &mut Store, id: &str, worktree: &str) {
+        store.create_session(&new_session(id)).unwrap();
+        store
+            .save_session_members(
+                id,
+                &[argon_core::ReviewMember {
+                    pr: PrKey::new("github.com", format!("PR_{id}")),
+                    pr_ref: argon_core::PrRef::new("acme/api", 7),
+                    allowed_files: Vec::new(),
+                    head_oid: None,
+                    worktree: PathBuf::from(worktree),
+                }],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn member_worktrees_are_known_and_referenced_only_while_the_session_is_not_archived() {
+        let mut store = Store::open_in_memory().unwrap();
+        session_with_member(&mut store, "live", "C:/wt/m-live");
+        session_with_member(&mut store, "gone", "C:/wt/m-gone");
+        store
+            .set_session_status("gone", SessionStatus::Archived)
+            .unwrap();
+
+        let known = store.worktree_paths().unwrap();
+        assert!(known.contains(&PathBuf::from("C:/wt/m-live")));
+        assert!(known.contains(&PathBuf::from("C:/wt/m-gone")));
+        assert_eq!(
+            store.unarchived_related_worktrees().unwrap(),
+            [PathBuf::from("C:/wt/m-live")]
+        );
+    }
+
+    #[test]
+    fn unarchived_related_worktrees_skip_archived_sessions() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (id, related) in [("live", "rel-a"), ("done", "rel-b"), ("gone", "rel-c")] {
+            let mut session = new_session(id);
+            session.related_worktrees = vec![PathBuf::from(related)];
+            store.create_session(&session).unwrap();
+        }
+        store
+            .set_session_status("done", SessionStatus::Completed)
+            .unwrap();
+        store
+            .set_session_status("gone", SessionStatus::Archived)
+            .unwrap();
+
+        let mut paths = store.unarchived_related_worktrees().unwrap();
+        paths.sort();
+
+        assert_eq!(paths, [PathBuf::from("rel-a"), PathBuf::from("rel-b")]);
+    }
+
+    #[test]
+    fn a_session_whose_related_worktrees_were_cleared_no_longer_references_them() {
+        let mut store = Store::open_in_memory().unwrap();
+        for (id, related) in [("done", "rel-a"), ("live", "rel-b")] {
+            let mut session = new_session(id);
+            session.related_worktrees = vec![PathBuf::from(related)];
+            store.create_session(&session).unwrap();
+        }
+        store
+            .set_session_status("done", SessionStatus::Completed)
+            .unwrap();
+
+        store.clear_related_worktrees("done").unwrap();
+
+        assert!(
+            store
+                .session("done")
+                .unwrap()
+                .unwrap()
+                .related_worktrees
+                .is_empty()
+        );
+        assert_eq!(
+            store.unarchived_related_worktrees().unwrap(),
+            [PathBuf::from("rel-b")]
         );
     }
 

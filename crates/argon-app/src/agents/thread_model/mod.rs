@@ -4,12 +4,12 @@ mod feed;
 mod plans;
 mod summaries;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use argon_agents::{AgentSessionHandle, ModelInfo};
-use argon_core::{PermissionMode, PrKey, SessionKind};
+use argon_core::{PermissionMode, PrKey, PrRef, ReviewMember, SessionKind};
 use argon_store::SessionStatus;
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{App, Context, EventEmitter, SharedString, Subscription, Task};
@@ -19,13 +19,14 @@ use super::diff_lines::DiffLines;
 use super::finding_set::{FindingSet, SeverityCounts};
 use super::lifecycle::APP_CLOSED_REASON;
 use super::transcript::Transcript;
+use crate::inbox::InboxModel;
 use crate::review::{DraftsBus, DraftsChanged};
 
 use crate::services::{AppServices, Services, flatten};
 pub use plans::PlanBusy;
 use plans::PlanDrafts;
 use summaries::SummaryState;
-pub use summaries::{is_in_related, related_label};
+pub use summaries::{is_in_related, related_entry_label, snapshot_short_sha};
 
 #[derive(Debug, Clone)]
 pub struct SessionInfo {
@@ -57,6 +58,10 @@ pub struct ThreadModel {
     closed: bool,
     transcript: Transcript,
     findings: FindingSet,
+    members: Vec<ReviewMember>,
+    members_loaded: bool,
+    member_diffs: HashMap<PrKey, Arc<DiffLines>>,
+    member_diffs_requested: HashSet<PrKey>,
     plans: PlanDrafts,
     summaries: SummaryState,
     models: Vec<ModelInfo>,
@@ -80,6 +85,7 @@ impl ThreadModel {
     pub fn live(info: SessionInfo, handle: AgentSessionHandle, cx: &mut Context<Self>) -> Self {
         let mut this = Self::empty(info, Some(handle), SessionStatus::Running, cx);
         this.watch_drafts(cx);
+        this.load_members(cx);
         this.start_feed(cx);
         this
     }
@@ -87,6 +93,7 @@ impl ThreadModel {
     pub fn historical(info: SessionInfo, status: SessionStatus, cx: &mut Context<Self>) -> Self {
         let mut this = Self::empty(info, None, status, cx);
         this.watch_drafts(cx);
+        this.load_members(cx);
         this.load_history(cx);
         this
     }
@@ -104,6 +111,10 @@ impl ThreadModel {
             closed: false,
             transcript: Transcript::default(),
             findings: FindingSet::default(),
+            members: Vec::new(),
+            members_loaded: false,
+            member_diffs: HashMap::new(),
+            member_diffs_requested: HashSet::new(),
             plans: PlanDrafts::default(),
             summaries: SummaryState::default(),
             models: Vec::new(),
@@ -134,6 +145,52 @@ impl ThreadModel {
 
     pub fn findings(&self) -> &FindingSet {
         &self.findings
+    }
+
+    pub fn members(&self) -> &[ReviewMember] {
+        &self.members
+    }
+
+    pub fn members_loaded(&self) -> bool {
+        self.members_loaded
+    }
+
+    pub fn origin_ref(&self, cx: &App) -> Option<PrRef> {
+        InboxModel::global(cx).and_then(|inbox| {
+            inbox
+                .read(cx)
+                .pr(&self.info.pr)
+                .map(|pr| PrRef::new(&pr.repo, pr.number))
+        })
+    }
+
+    fn load_members(&mut self, cx: &mut Context<Self>) {
+        if self.info.kind != SessionKind::Review {
+            return;
+        }
+        let Some(services) = self.services.clone() else {
+            return;
+        };
+        let id = self.info.session_id.clone();
+        cx.spawn(async move |this, cx| {
+            let members = flatten(
+                services
+                    .store()
+                    .call(move |store| store.session_members(&id))
+                    .await,
+            );
+            _ = this.update(cx, |this, cx| match members {
+                Ok(members) => {
+                    this.members = members;
+                    this.members_loaded = true;
+                    this.ensure_diff(cx);
+                    cx.emit(ThreadEvent::Activity);
+                    cx.notify();
+                }
+                Err(error) => tracing::warn!(%error, "failed to load joint review members"),
+            });
+        })
+        .detach();
     }
 
     pub fn models(&self) -> &[ModelInfo] {
@@ -271,7 +328,8 @@ impl ThreadModel {
     fn watch_drafts(&mut self, cx: &mut Context<Self>) {
         let bus = DraftsBus::global(cx);
         self._drafts = Some(cx.subscribe(&bus, |this, _, event: &DraftsChanged, cx| {
-            if event.pr != this.info.pr {
+            if event.pr != this.info.pr && !this.members.iter().any(|member| member.pr == event.pr)
+            {
                 return;
             }
             match this.info.kind {

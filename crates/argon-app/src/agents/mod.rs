@@ -43,7 +43,7 @@ pub(crate) use card_status::CardStatus;
 pub use card_status::SessionFilter;
 pub use catalog::SessionCatalog;
 pub(crate) use choice::{Choice, permission_choices};
-pub(crate) use context::{ContextOptions, Gathered, gather, prompt_context};
+pub(crate) use context::{ContextOptions, Gathered, ReviewPaths, gather, prompt_context};
 pub(crate) use detection::{AgentOption, CardState, card_state};
 pub use labels::{
     AGENT_PLAN, BUTTON_TOOLTIP, CLOSED_TOOLTIP, ISSUE_CLOSED, PLAN_BUTTON_TOOLTIP, PR_CLOSED,
@@ -58,7 +58,7 @@ pub use session_tab::{SessionTab, session_tab_title};
 pub use sessions::{Activity, AgentSessions, AgentsEvent};
 pub(crate) use sessions_list::SessionCard;
 pub use start_dialog::{
-    PlanTarget, ReviewTarget, SummaryTarget, Target, open as open_start_dialog,
+    PlanTarget, RelatedSource, ReviewTarget, SummaryTarget, Target, open as open_start_dialog,
 };
 pub(crate) use usage_cache::{UsageState, needs_consent, plan_usage_consent};
 pub(crate) use usage_format::{Tone, UsageDetail, UsageLine, WindowRow, card_line, detail};

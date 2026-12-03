@@ -24,13 +24,13 @@ pub use arch::{
     is_repo_full_name, parse_arch, parse_touched,
 };
 pub use config::{
-    AgentCfg, AgentKind, AppearanceCfg, Config, ConfigError, Density, MAX_RELATED_REPOS,
-    NotificationsCfg, OrgsCfg, PanelState, PermissionMode, ReviewCfg, SyncCfg, ThemeChoice,
-    repo_key,
+    AgentCfg, AgentKind, AppearanceCfg, Config, ConfigError, Density, MAX_CONSUMER_REPOS,
+    MAX_JOINT_PRS, MAX_RELATED_REPOS, NotificationsCfg, OrgsCfg, PanelState, PermissionMode,
+    ReviewCfg, SyncCfg, ThemeChoice, repo_key,
 };
 pub use diff::{DiffError, DiffLine, Hunk, LineKind, SplitRow, anchor, parse_patch, split_rows};
 pub use findings::{
-    Finding, FindingsError, FindingsParse, Severity, filter_findings, parse_findings,
+    Finding, FindingsError, FindingsParse, ReviewMember, Severity, filter_findings, parse_findings,
 };
 pub use mention::{is_mention_candidate, mentions_login};
 pub use model::{
@@ -42,11 +42,11 @@ pub use paths::Paths;
 pub use plan_output::parse_plan;
 pub use pr_refs::{PrRef, body_pr_refs};
 pub use prompt::{
-    InvalidTemplate, PROFILE_END, PROFILE_SLOT, PlanComment, PlanContext, ProfileParts,
-    PromptContext, PromptError, PromptTemplate, RelatedRepo, RenderedPrompt, SummaryContext,
-    TemplateKind, TemplateSet, base_body, base_parts, detached_body, ensure_default_templates,
-    load_templates, profile_parts, render_plan_prompt, render_prompt, render_summary_prompt,
-    resolve_template, scan_templates,
+    InvalidTemplate, MemberContext, PROFILE_END, PROFILE_SLOT, PlanComment, PlanContext,
+    ProfileParts, PromptContext, PromptError, PromptTemplate, RelatedRepo, RenderedPrompt,
+    SummaryContext, TemplateKind, TemplateSet, base_body, base_parts, detached_body,
+    ensure_default_templates, load_templates, profile_parts, render_plan_prompt, render_prompt,
+    render_summary_prompt, resolve_template, scan_templates,
 };
 pub use reason::{Reason, issue_reason, reason};
 pub use redact::{redact_line, redact_text};

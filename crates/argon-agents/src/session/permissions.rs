@@ -16,6 +16,12 @@ const DENIED_WHEN_READ_ONLY_KINDS: &[&str] =
 pub(crate) const ALLOW_ONCE: &str = "allow_once";
 pub(crate) const ALLOW_ALWAYS: &str = "allow_always";
 pub(crate) const REJECT_ONCE: &str = "reject_once";
+const NDK_REVIEW_SUBAGENTS: [&str; 4] = [
+    "ndk:deep-reviewer",
+    "ndk:reviewer",
+    "ndk:scout",
+    "ndk:investigator",
+];
 const PATH_KEYS: [&str; 6] = [
     "path",
     "file_path",
@@ -51,6 +57,7 @@ pub struct PermissionAsk {
     pub title: String,
     pub paths: Vec<String>,
     pub options: Vec<PermissionOption>,
+    pub subagent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,6 +301,7 @@ pub(crate) fn acp_ask(request: &Value, known_kind: Option<&str>) -> PermissionAs
         kind,
         paths: touched_paths(&tool_call),
         options: options(request),
+        subagent: None,
     }
 }
 
@@ -348,12 +356,24 @@ fn is_readable_read(ask: &PermissionAsk, cwd: &Path, read_roots: &[PathBuf]) -> 
             .all(|path| is_readable(cwd, read_roots, path))
 }
 
+pub(crate) fn is_ndk_review_dispatch(ask: &PermissionAsk, kind: SessionKind) -> bool {
+    kind == SessionKind::Review
+        && ask
+            .subagent
+            .as_deref()
+            .is_some_and(|subagent| NDK_REVIEW_SUBAGENTS.contains(&subagent))
+}
+
 fn auto_allowed(
     ask: &PermissionAsk,
     cwd: &Path,
     read_roots: &[PathBuf],
     mode: PermissionMode,
+    kind: SessionKind,
 ) -> bool {
+    if is_ndk_review_dispatch(ask, kind) {
+        return true;
+    }
     match mode {
         PermissionMode::Supervised => is_readable_read(ask, cwd, read_roots),
         PermissionMode::AcceptEdits => {
@@ -430,7 +450,7 @@ pub fn decide(
     kind: SessionKind,
 ) -> PermissionDecision {
     let (mode, read_roots) = if !kind.is_read_only() {
-        (mode, &[][..])
+        (mode, read_roots)
     } else if FULL_ACCESS_READ_ONLY_KINDS.contains(&ask.kind.as_str()) {
         (kind.pinned_mode(mode), read_roots)
     } else {
@@ -442,7 +462,7 @@ pub fn decide(
         return PermissionDecision::Deny { option_id };
     }
     match option_of_kind(ask, ALLOW_ONCE) {
-        Some(option_id) if auto_allowed(ask, cwd, read_roots, mode) => {
+        Some(option_id) if auto_allowed(ask, cwd, read_roots, mode, kind) => {
             PermissionDecision::Allow { option_id }
         }
         _ => PermissionDecision::Ask(PermissionPrompt {

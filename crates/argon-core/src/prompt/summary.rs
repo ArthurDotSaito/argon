@@ -35,6 +35,8 @@ pub struct RelatedRepo {
     pub branch: String,
     pub error: Option<String>,
     pub local: bool,
+    pub sha: Option<String>,
+    pub fetched_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,17 +56,31 @@ pub struct SummaryContext {
     pub refresh_project: bool,
 }
 
-fn single_line(text: &str) -> String {
+pub(super) fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn related_line(related: &RelatedRepo) -> String {
+const SHORT_SHA_LEN: usize = 7;
+
+fn checkout_detail(related: &RelatedRepo) -> String {
+    let branch = format!("branch `{}`", related.branch);
+    let Some(sha) = related.sha.as_deref().filter(|sha| !sha.is_empty()) else {
+        return branch;
+    };
+    let short: String = sha.chars().take(SHORT_SHA_LEN).collect();
+    match related.fetched_at.as_deref().filter(|at| !at.is_empty()) {
+        Some(at) => format!("{branch} @ `{short}` · buscado {at}"),
+        None => format!("{branch} @ `{short}`"),
+    }
+}
+
+pub(super) fn related_line(related: &RelatedRepo) -> String {
     let repo = &related.repo;
     match (&related.path, &related.error) {
         (Some(path), None) if related.local => {
             format!("- `{repo}` (pasta local, pode ter mudanças não commitadas): `{path}`")
         }
-        (Some(path), None) => format!("- `{repo}` (branch `{}`): `{path}`", related.branch),
+        (Some(path), None) => format!("- `{repo}` ({}): `{path}`", checkout_detail(related)),
         (_, Some(error)) => format!(
             "- `{repo}`: indisponível ({})",
             single_line(&redact_text(error))
@@ -73,7 +89,7 @@ fn related_line(related: &RelatedRepo) -> String {
     }
 }
 
-fn related_lines(related: &[RelatedRepo]) -> String {
+pub(super) fn related_lines(related: &[RelatedRepo]) -> String {
     related
         .iter()
         .map(related_line)

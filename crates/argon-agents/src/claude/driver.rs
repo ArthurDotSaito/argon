@@ -93,9 +93,9 @@ fn launch_args(
             DISALLOWED_TOOLS_FLAG.to_owned(),
             READ_ONLY_DISALLOWED_TOOLS.to_owned(),
         ]);
-        for root in read_roots {
-            args.extend([ADD_DIR_FLAG.to_owned(), root.to_string_lossy().into_owned()]);
-        }
+    }
+    for root in read_roots {
+        args.extend([ADD_DIR_FLAG.to_owned(), root.to_string_lossy().into_owned()]);
     }
     let (flag, id) = match start {
         Start::New(id) => (SESSION_ID_FLAG, id),
@@ -573,7 +573,7 @@ impl Session {
                 tool_name,
                 ask,
                 input,
-            } => self.ask(request_id, tool_name, ask, input),
+            } => self.ask(request_id, tool_name, *ask, input),
             ClaudeLine::Events(events) => self.shared.emit_all(events),
             ClaudeLine::ApiError(text) => self.turns.api_error(text),
             ClaudeLine::Ignore => {}

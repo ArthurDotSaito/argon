@@ -359,7 +359,7 @@ fn bash_ask(command: &str) -> PermissionAsk {
     let ClaudeLine::Permission { ask, .. } = parsed else {
         panic!("expected permission");
     };
-    ask
+    *ask
 }
 
 #[test]
@@ -664,4 +664,39 @@ fn input_paths_reads_notebook_path() {
     let paths = input_paths(&json!({"notebook_path": "n.ipynb"}));
 
     assert_eq!(paths, vec!["n.ipynb".to_owned()]);
+}
+
+fn dispatch_subagent(tool_name: &str, input: Value) -> Option<String> {
+    let parsed = line(json!({
+        "type": "control_request",
+        "request_id": "req-4",
+        "request": {"subtype": "can_use_tool", "tool_name": tool_name, "input": input},
+    }));
+    let ClaudeLine::Permission { ask, .. } = parsed else {
+        panic!("expected permission");
+    };
+    ask.subagent
+}
+
+#[test]
+fn agent_and_task_asks_carry_the_subagent_type() {
+    let input = json!({"subagent_type": "ndk:deep-reviewer", "description": "d", "prompt": "p"});
+
+    assert_eq!(
+        dispatch_subagent("Agent", input.clone()),
+        Some("ndk:deep-reviewer".to_owned())
+    );
+    assert_eq!(
+        dispatch_subagent("Task", input),
+        Some("ndk:deep-reviewer".to_owned())
+    );
+}
+
+#[test]
+fn subagent_type_is_ignored_outside_agent_tools_and_when_missing() {
+    assert_eq!(
+        dispatch_subagent("Bash", json!({"subagent_type": "ndk:deep-reviewer"})),
+        None
+    );
+    assert_eq!(dispatch_subagent("Agent", json!({"prompt": "p"})), None);
 }

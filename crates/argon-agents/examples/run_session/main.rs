@@ -323,6 +323,7 @@ async fn startup_probe(
         permission_mode: PermissionMode::Supervised,
         kind: SessionKind::Review,
         base_sha: None,
+        members: Vec::new(),
     };
     let started = Instant::now();
     let result = start_session_with(&spec, ctx, writer, options(args)).await;
@@ -428,6 +429,7 @@ async fn run() -> Result<(), BoxError> {
             }),
             kind: args.session_kind,
             base_sha: launch.base_sha,
+            members: Vec::new(),
         };
         let prompt = args.prompt.clone().unwrap_or(launch.rendered.text);
         match start_session_with(&spec, ctx, writer.clone(), options(&args)).await {
@@ -486,6 +488,8 @@ async fn summary_launch(
                     branch: prepared.branch,
                     error: None,
                     local: false,
+                    sha: None,
+                    fetched_at: None,
                 });
                 read_roots.push(prepared.path);
             }
@@ -497,6 +501,8 @@ async fn summary_launch(
                     branch: String::new(),
                     error: Some(error.to_string()),
                     local: false,
+                    sha: None,
+                    fetched_at: None,
                 });
             }
         }

@@ -230,3 +230,94 @@ fn status_and_state_strings_round_trip() {
     }
     assert_eq!(SessionStatus::parse("bogus"), None);
 }
+
+fn member(id: &str, number: u64, files: &[&str]) -> ReviewMember {
+    ReviewMember {
+        pr: PrKey::new("github.com", id),
+        pr_ref: PrRef::new("Acme/Api", number),
+        allowed_files: files.iter().map(|file| (*file).to_owned()).collect(),
+        head_oid: Some(format!("oid-{number}")),
+        worktree: PathBuf::from(format!(r"C:\work\pr-{number}")),
+    }
+}
+
+#[test]
+fn session_members_round_trip_in_insertion_order() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    let mut headless = member("PR_b", 9, &[]);
+    headless.head_oid = None;
+    let members = [member("PR_z", 7, &["src/a.rs", "b.md"]), headless];
+    store.save_session_members("s1", &members).unwrap();
+    assert_eq!(store.session_members("s1").unwrap(), members);
+    assert!(store.session_members("other").unwrap().is_empty());
+}
+
+#[test]
+fn all_session_members_groups_every_session_in_one_query() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    store.create_session(&new_session("s2")).unwrap();
+    store.create_session(&new_session("s3")).unwrap();
+    store
+        .save_session_members("s1", &[member("PR_a", 1, &[]), member("PR_b", 2, &[])])
+        .unwrap();
+    store
+        .save_session_members("s2", &[member("PR_b", 2, &[])])
+        .unwrap();
+    let all = store.all_session_members().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        all["s1"],
+        vec![
+            PrKey::new("github.com", "PR_a"),
+            PrKey::new("github.com", "PR_b")
+        ]
+    );
+    assert_eq!(all["s2"], vec![PrKey::new("github.com", "PR_b")]);
+    assert!(!all.contains_key("s3"));
+}
+
+#[test]
+fn saving_members_replaces_the_previous_set() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    store
+        .save_session_members("s1", &[member("PR_a", 1, &[]), member("PR_b", 2, &[])])
+        .unwrap();
+    let kept = [member("PR_b", 2, &["x"])];
+    store.save_session_members("s1", &kept).unwrap();
+    assert_eq!(store.session_members("s1").unwrap(), kept);
+}
+
+#[test]
+fn member_repo_is_stored_lowercase() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    let mut mixed = member("PR_a", 1, &[]);
+    mixed.pr_ref.repo = "Acme/Api".to_owned();
+    store.save_session_members("s1", &[mixed]).unwrap();
+    assert_eq!(
+        store.session_members("s1").unwrap()[0].pr_ref.repo,
+        "acme/api"
+    );
+}
+
+#[test]
+fn deleting_a_session_cascades_to_its_members() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    store.create_session(&new_session("s2")).unwrap();
+    store
+        .save_session_members("s1", &[member("PR_a", 1, &[])])
+        .unwrap();
+    store
+        .save_session_members("s2", &[member("PR_a", 1, &[])])
+        .unwrap();
+    store
+        .conn
+        .execute("DELETE FROM agent_sessions WHERE id = 's1'", [])
+        .unwrap();
+    assert!(store.session_members("s1").unwrap().is_empty());
+    assert_eq!(store.session_members("s2").unwrap().len(), 1);
+}

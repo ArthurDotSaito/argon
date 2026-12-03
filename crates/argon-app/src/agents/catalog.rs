@@ -15,11 +15,13 @@ use crate::services::{AppServices, flatten};
 
 struct HistoryRow {
     row: SessionRow,
+    members: Vec<PrKey>,
     counts: SeverityCounts,
     worktree_present: bool,
 }
 
 fn load_rows(store: &mut Store) -> argon_store::Result<Vec<HistoryRow>> {
+    let mut all_members = store.all_session_members()?;
     let mut rows = Vec::new();
     for row in store.sessions()? {
         let findings = store.findings(&row.id)?;
@@ -28,12 +30,14 @@ fn load_rows(store: &mut Store) -> argon_store::Result<Vec<HistoryRow>> {
                 .iter()
                 .map(|stored| (&stored.finding, stored.state)),
         );
+        let members = all_members.remove(&row.id).unwrap_or_default();
         let worktree_present = row
             .worktree_path
             .as_deref()
             .is_some_and(std::path::Path::exists);
         rows.push(HistoryRow {
             row,
+            members,
             counts,
             worktree_present,
         });
@@ -61,8 +65,22 @@ pub(super) fn session_info(row: &SessionRow, worktree_present: bool, cx: &App) -
     }
 }
 
-fn keeps_history_row(row: &SessionRow, pr: &PrKey) -> bool {
-    row.pr == *pr && row.kind != SessionKind::Plan && !row.is_archived()
+fn involves<'a>(subject: &PrKey, members: impl IntoIterator<Item = &'a PrKey>, pr: &PrKey) -> bool {
+    subject == pr || members.into_iter().any(|member| member == pr)
+}
+
+fn history_for_pr<'a>(
+    history: &'a [HistoryRow],
+    live: &'a HashSet<String>,
+    pr: &'a PrKey,
+) -> impl Iterator<Item = &'a HistoryRow> {
+    history.iter().filter(move |history| {
+        !live.contains(&history.row.id) && keeps_history_row(&history.row, &history.members, pr)
+    })
+}
+
+fn keeps_history_row(row: &SessionRow, members: &[PrKey], pr: &PrKey) -> bool {
+    involves(&row.pr, members, pr) && row.kind != SessionKind::Plan && !row.is_archived()
 }
 
 pub(crate) fn chip_order(cards: &mut [SessionCard]) {
@@ -189,22 +207,21 @@ impl SessionCatalog {
             let thread = thread.read(cx);
             live.insert(thread.info().session_id.clone());
             let info = thread.info();
-            if info.pr == *pr
+            let members = thread.members();
+            if involves(&info.pr, members.iter().map(|member| &member.pr), pr)
                 && info.kind != SessionKind::Plan
                 && thread.card_status() != CardStatus::Archived
             {
-                cards.push(SessionCard::from_thread(thread, now));
+                let mut card = SessionCard::from_thread(thread, now);
+                card.joint = !members.is_empty();
+                cards.push(card);
             }
         }
-        for history in &self.history {
-            if !live.contains(&history.row.id) && keeps_history_row(&history.row, pr) {
-                cards.push(SessionCard::from_row(
-                    &history.row,
-                    history.counts,
-                    history.worktree_present,
-                    cx,
-                ));
-            }
+        for history in history_for_pr(&self.history, &live, pr) {
+            let mut card =
+                SessionCard::from_row(&history.row, history.counts, history.worktree_present, cx);
+            card.joint = !history.members.is_empty();
+            cards.push(card);
         }
         chip_order(&mut cards);
         cards
@@ -369,6 +386,7 @@ mod tests {
             elapsed: SharedString::default(),
             created_at: at(hour),
             note: None,
+            joint: false,
             controls: SessionControls {
                 id: id.into(),
                 status,
@@ -424,22 +442,60 @@ mod tests {
         let pr = PrKey::new("github.com", "PR_1");
         assert!(!keeps_history_row(
             &row(SessionKind::Plan, SessionStatus::Completed, "PR_1"),
+            &[],
             &pr
         ));
         assert!(!keeps_history_row(
             &row(SessionKind::Review, SessionStatus::Archived, "PR_1"),
+            &[],
             &pr
         ));
         let mut pending = row(SessionKind::Summary, SessionStatus::Completed, "PR_1");
         pending.failure_reason = Some(argon_store::ARCHIVE_PENDING.to_owned());
-        assert!(!keeps_history_row(&pending, &pr));
+        assert!(!keeps_history_row(&pending, &[], &pr));
         assert!(!keeps_history_row(
             &row(SessionKind::Review, SessionStatus::Completed, "PR_2"),
+            &[],
             &pr
         ));
         assert!(keeps_history_row(
             &row(SessionKind::Review, SessionStatus::Completed, "PR_1"),
+            &[],
             &pr
         ));
+    }
+
+    #[test]
+    fn joint_session_reaches_each_member() {
+        let origin = PrKey::new("github.com", "PR_1");
+        let members = [
+            PrKey::new("github.com", "PR_2"),
+            PrKey::new("github.com", "PR_3"),
+        ];
+        let joint = row(SessionKind::Review, SessionStatus::Completed, "PR_1");
+        assert!(keeps_history_row(&joint, &members, &origin));
+        assert!(keeps_history_row(&joint, &members, &members[1]));
+        assert!(!keeps_history_row(
+            &joint,
+            &members,
+            &PrKey::new("github.com", "PR_9")
+        ));
+    }
+
+    #[test]
+    fn session_that_is_subject_and_member_yields_one_card() {
+        let origin = PrKey::new("github.com", "PR_1");
+        let history = vec![HistoryRow {
+            row: row(SessionKind::Review, SessionStatus::Completed, "PR_1"),
+            members: vec![origin.clone(), PrKey::new("github.com", "PR_2")],
+            counts: SeverityCounts::default(),
+            worktree_present: false,
+        }];
+        let live = HashSet::new();
+        assert_eq!(history_for_pr(&history, &live, &origin).count(), 1);
+        let member = PrKey::new("github.com", "PR_2");
+        assert_eq!(history_for_pr(&history, &live, &member).count(), 1);
+        let live: HashSet<String> = ["s1".to_owned()].into();
+        assert_eq!(history_for_pr(&history, &live, &origin).count(), 0);
     }
 }

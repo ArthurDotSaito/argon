@@ -268,6 +268,7 @@ fn findings_event_keeps_ids_and_skipped_count() {
         title: "t".into(),
         body: "b".into(),
         suggestion: None,
+        target: None,
     };
     let transcript = replay(&[
         user("go"),

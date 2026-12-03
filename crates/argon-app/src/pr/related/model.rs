@@ -10,6 +10,7 @@ pub enum RelatedOrigin {
     Cited,
 }
 
+#[derive(Clone)]
 pub struct RelatedPr {
     pub pr: PullRequest,
     pub origin: RelatedOrigin,

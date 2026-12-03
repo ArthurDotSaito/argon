@@ -4,7 +4,7 @@ use argon_agents::defaults::agent_defaults;
 use argon_agents::{
     AgentSessionHandle, SessionContext, Transport, WorktreeManager, agent_spec_for, resume_session,
 };
-use argon_core::{Config, PermissionMode, SessionKind};
+use argon_core::{Config, PermissionMode, ReviewMember, SessionKind};
 use argon_store::SessionRow;
 use gpui_kit::{Context, SharedString};
 
@@ -30,7 +30,11 @@ fn resume_target(row: &SessionRow) -> Result<(String, PathBuf), &'static str> {
     Ok((acp_session, worktree))
 }
 
-fn session_context(row: &SessionRow, worktree: PathBuf) -> SessionContext {
+fn session_context(
+    row: &SessionRow,
+    worktree: PathBuf,
+    members: Vec<ReviewMember>,
+) -> SessionContext {
     SessionContext {
         id: row.id.clone(),
         pr: row.pr.clone(),
@@ -47,7 +51,13 @@ fn session_context(row: &SessionRow, worktree: PathBuf) -> SessionContext {
         permission_mode: PermissionMode::parse(&row.permission_mode).unwrap_or_default(),
         kind: row.kind,
         base_sha: row.base_sha.clone(),
+        members,
     }
+}
+
+async fn stored_members(rows: &StoreHandle, id: &str) -> Result<Vec<ReviewMember>, String> {
+    let id = id.to_owned();
+    flatten(rows.call(move |store| store.session_members(&id)).await)
 }
 
 async fn still_resumable(rows: &StoreHandle, id: &str) -> bool {
@@ -80,7 +90,8 @@ async fn resume(
     let writer = tokio::task::spawn_blocking(move || store.writer())
         .await
         .map_err(|error| error.to_string())??;
-    let ctx = session_context(&row, worktree.clone());
+    let members = stored_members(&rows, &row.id).await?;
+    let ctx = session_context(&row, worktree.clone(), members);
     let (_, handle) = resume_session(&spec, transport, &acp_session, ctx, writer)
         .await
         .map_err(|error| error.to_string())?;
@@ -246,7 +257,11 @@ mod tests {
 
     #[test]
     fn resumed_review_session_keeps_review_kind_without_base_sha() {
-        let ctx = session_context(&row(SessionStatus::Completed), PathBuf::from("wt"));
+        let ctx = session_context(
+            &row(SessionStatus::Completed),
+            PathBuf::from("wt"),
+            Vec::new(),
+        );
         assert_eq!(ctx.kind, SessionKind::Review);
         assert_eq!(ctx.base_sha, None);
         assert_eq!(ctx.cwd, PathBuf::from("wt"));
@@ -259,7 +274,7 @@ mod tests {
         plan.kind = SessionKind::Plan;
         plan.base_sha = Some("abc123".into());
 
-        let ctx = session_context(&plan, PathBuf::from("wt"));
+        let ctx = session_context(&plan, PathBuf::from("wt"), Vec::new());
 
         assert_eq!(ctx.kind, SessionKind::Plan);
         assert_eq!(ctx.base_sha.as_deref(), Some("abc123"));
@@ -277,7 +292,7 @@ mod tests {
         summary.pr_number = Some(42);
         summary.refresh_project = true;
 
-        let ctx = session_context(&summary, PathBuf::from("wt"));
+        let ctx = session_context(&summary, PathBuf::from("wt"), Vec::new());
 
         assert_eq!(ctx.kind, SessionKind::Summary);
         assert_eq!(ctx.repo, "acme/api");
@@ -286,5 +301,31 @@ mod tests {
         assert_eq!(ctx.read_roots, [PathBuf::from(r"C:\wt\rel-a")]);
         assert_eq!(ctx.local_roots, [PathBuf::from(r"D:\src\pacientes-api")]);
         assert_eq!(ctx.base_sha.as_deref(), Some("def456"));
+    }
+
+    fn member(number: u64, worktree: &str) -> ReviewMember {
+        ReviewMember {
+            pr: PrKey::new("github.com", format!("PR_{number}")),
+            pr_ref: argon_core::PrRef::new("acme/web", number),
+            allowed_files: vec!["src/a.rs".into()],
+            head_oid: Some(format!("head{number}")),
+            worktree: PathBuf::from(worktree),
+        }
+    }
+
+    #[test]
+    fn resumed_joint_review_keeps_its_members_and_their_stored_read_roots() {
+        let mut joint = row(SessionStatus::Completed);
+        let roots = vec![
+            PathBuf::from(r"C:\data\sessions\rel-ctx-abc"),
+            PathBuf::from(r"C:\wt\rel-pr-7-abc"),
+        ];
+        joint.related_worktrees = roots.clone();
+        let members = vec![member(7, r"C:\wt\rel-pr-7-abc")];
+
+        let ctx = session_context(&joint, PathBuf::from("wt"), members.clone());
+
+        assert_eq!(ctx.members, members);
+        assert_eq!(ctx.read_roots, roots);
     }
 }

@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use super::error::{Result, WorktreeError};
@@ -47,6 +48,11 @@ impl Invocation {
         invocation
     }
 
+    pub fn no_lazy_fetch(mut self) -> Invocation {
+        self.env.push(("GIT_NO_LAZY_FETCH", "1".to_string()));
+        self
+    }
+
     pub fn gh(host: &str) -> Invocation {
         Invocation {
             program: "gh",
@@ -85,6 +91,19 @@ impl Invocation {
     }
 
     pub async fn run(self, timeout: Duration) -> Result<String> {
+        let stdout = self.run_bytes(timeout).await?;
+        Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+    }
+
+    pub async fn run_bytes(self, timeout: Duration) -> Result<Vec<u8>> {
+        self.execute(None, timeout).await
+    }
+
+    pub async fn run_with_input(self, input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
+        self.execute(Some(input), timeout).await
+    }
+
+    async fn execute(self, input: Option<Vec<u8>>, timeout: Duration) -> Result<Vec<u8>> {
         let cmd = self.describe();
         let mut command = Command::new(self.program);
         command
@@ -92,14 +111,28 @@ impl Invocation {
             .envs(self.env.iter().map(|(key, value)| (key, value)))
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never")
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let started = Instant::now();
-        let child = spawn_in_job(&mut command)?;
-        let output = tokio::time::timeout(timeout, child.wait_with_output())
-            .await
-            .map_err(|_| WorktreeError::Timeout { cmd: cmd.clone() })??;
+        let mut child = spawn_in_job(&mut command)?;
+        let stdin = child.stdin.take();
+        let feed = async move {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                let _ = stdin.write_all(&input).await;
+            }
+        };
+        let (_, output) = tokio::time::timeout(
+            timeout,
+            futures::future::join(feed, child.wait_with_output()),
+        )
+        .await
+        .map_err(|_| WorktreeError::Timeout { cmd: cmd.clone() })?;
+        let output = output?;
         tracing::debug!(
             cmd = %cmd,
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -113,7 +146,7 @@ impl Invocation {
                 stderr: tail(String::from_utf8_lossy(&output.stderr).trim()),
             });
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(output.stdout)
     }
 }
 

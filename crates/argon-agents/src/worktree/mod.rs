@@ -1,14 +1,17 @@
+mod base_files;
 mod checkout;
 mod error;
 mod invocation;
 mod layout;
 mod mirror;
 mod scan;
+mod snapshot;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use argon_core::Paths;
 
@@ -16,11 +19,14 @@ use checkout::Slot;
 pub use error::{Result, WorktreeError};
 use invocation::{FETCH_TIMEOUT, Invocation, WORKTREE_TIMEOUT};
 pub(crate) use layout::is_related_dir_name;
+pub use layout::is_snapshot_path;
 use layout::{
-    DEFAULT_REF, RepoRef, WorktreeKind, mirror_dir, mirror_from_gitfile, pr_ref, session_prefix,
-    validate_host, worktree_dir_name, worktree_parent,
+    DEFAULT_REF, RepoRef, WorktreeKind, context_dir_name, is_commit_sha, is_direct_context_child,
+    is_fetchable_branch, mirror_dir, mirror_from_gitfile, pr_ref, session_prefix, validate_host,
+    worktree_dir_name, worktree_parent,
 };
 pub use scan::{FoundWorktree, orphan_worktrees};
+pub use snapshot::{Snapshot, SnapshotRefs, stale_snapshots};
 
 type RepoLock = Arc<tokio::sync::Mutex<()>>;
 
@@ -31,11 +37,21 @@ pub struct PreparedWorktree {
     pub branch: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct BaseRef<'a> {
+    pub repo: &'a str,
+    pub number: u64,
+    pub sha: &'a str,
+    pub branch: &'a str,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorktreeManager {
     repos_dir: PathBuf,
     worktrees_dir: PathBuf,
+    sessions_dir: PathBuf,
     locks: Arc<Mutex<HashMap<String, RepoLock>>>,
+    recent_snapshots: Arc<Mutex<HashMap<PathBuf, Instant>>>,
 }
 
 impl WorktreeManager {
@@ -43,7 +59,9 @@ impl WorktreeManager {
         Self {
             repos_dir: paths.repos_dir(),
             worktrees_dir: paths.worktrees_dir(),
+            sessions_dir: paths.sessions_dir(),
             locks: Arc::default(),
+            recent_snapshots: Arc::default(),
         }
     }
 
@@ -78,6 +96,18 @@ impl WorktreeManager {
     ) -> Result<PreparedWorktree> {
         self.prepare_default_checkout(WorktreeKind::Related, host, repo, None, session)
             .await
+    }
+
+    pub async fn prepare_member(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        session: &str,
+    ) -> Result<PathBuf> {
+        self.prepare_kind(WorktreeKind::Member, host, repo, Some(number), session)
+            .await
+            .map(|(path, _)| path)
     }
 
     async fn prepare_default_checkout(
@@ -122,7 +152,7 @@ impl WorktreeManager {
 
         mirror::ensure(host, &repo, &mirror).await?;
         let (reference, branch) = match (kind, number) {
-            (WorktreeKind::PullRequest, Some(number)) => {
+            (kind, Some(number)) if kind.checks_out_pull_request() => {
                 let reference = pr_ref(number);
                 Invocation::git_authenticated(&mirror, host)
                     .args(pr_fetch_args(number, &reference))
@@ -174,6 +204,16 @@ impl WorktreeManager {
         self.planned_slot_path(WorktreeKind::Related, host, repo, None, session)
     }
 
+    pub fn planned_member_path(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        session: &str,
+    ) -> Result<PathBuf> {
+        self.planned_slot_path(WorktreeKind::Member, host, repo, Some(number), session)
+    }
+
     fn planned_slot_path(
         &self,
         kind: WorktreeKind,
@@ -189,7 +229,42 @@ impl WorktreeManager {
             .join(worktree_dir_name(kind, number, &prefix, None)))
     }
 
+    pub fn planned_context_dir(&self, session: &str) -> Result<PathBuf> {
+        let prefix = session_prefix(session)?;
+        Ok(self.sessions_dir.join(context_dir_name(&prefix)))
+    }
+
+    pub async fn write_base_files(
+        &self,
+        host: &str,
+        base: &BaseRef<'_>,
+        paths: &[String],
+        out_dir: &Path,
+    ) -> Result<Vec<String>> {
+        let host = validate_host(host)?;
+        let repo = RepoRef::parse(base.repo)?;
+        let (number, base_sha) = (base.number, base.sha);
+        if !is_commit_sha(base_sha) || !is_fetchable_branch(base.branch) {
+            return Err(WorktreeError::InvalidRepo(format!(
+                "{}@{base_sha}",
+                base.branch
+            )));
+        }
+        let repos_root = canonical_root(&self.repos_dir).await?;
+        let mirror = mirror_dir(&repos_root, host, &repo);
+
+        let lock = self.lock_for(&mirror);
+        let _guard = lock.lock().await;
+
+        mirror::ensure(host, &repo, &mirror).await?;
+        ensure_commit(&mirror, host, base_sha, base.branch).await?;
+        base_files::write(&mirror, host, number, base_sha, paths, out_dir).await
+    }
+
     pub async fn discard(&self, path: &Path) -> Result<()> {
+        if is_snapshot_path(path) {
+            return Ok(());
+        }
         match self.remove(path).await {
             Err(WorktreeError::InvalidWorktree(_)) => {
                 let partial = canonical_within(&self.worktrees_dir, path)?;
@@ -201,7 +276,26 @@ impl WorktreeManager {
     }
 
     pub async fn remove(&self, path: &Path) -> Result<()> {
+        if is_snapshot_path(path) {
+            return Ok(());
+        }
+        self.remove_checkout(path).await
+    }
+
+    async fn remove_checkout(&self, path: &Path) -> Result<()> {
+        self.remove_checkout_with(path, true).await
+    }
+
+    async fn remove_checkout_with(&self, path: &Path, take_lock: bool) -> Result<()> {
         if !tokio::fs::try_exists(path).await? {
+            return Ok(());
+        }
+        if let (Ok(root), Ok(context)) = (
+            dunce::canonicalize(&self.sessions_dir),
+            dunce::canonicalize(path),
+        ) && is_direct_context_child(&root, &context)
+        {
+            tokio::fs::remove_dir_all(&context).await?;
             return Ok(());
         }
         let worktree = canonical_within(&self.worktrees_dir, path)?;
@@ -220,7 +314,11 @@ impl WorktreeManager {
         };
 
         let lock = self.lock_for(&mirror);
-        let _guard = lock.lock().await;
+        let _guard = if take_lock {
+            Some(lock.lock().await)
+        } else {
+            None
+        };
         unregister(&mirror, &worktree).await
     }
 
@@ -279,6 +377,28 @@ fn default_fetch_args(branch: &str) -> [String; 4] {
     ]
 }
 
+async fn ensure_commit(mirror: &Path, host: &str, sha: &str, branch: &str) -> Result<()> {
+    let present = Invocation::git(mirror)
+        .no_lazy_fetch()
+        .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
+        .run(WORKTREE_TIMEOUT)
+        .await
+        .is_ok();
+    if present {
+        return Ok(());
+    }
+    Invocation::git_authenticated(mirror, host)
+        .args([
+            "fetch",
+            "--no-prune",
+            "origin",
+            &format!("+refs/heads/{branch}"),
+        ])
+        .run(FETCH_TIMEOUT)
+        .await
+        .map(drop)
+}
+
 async fn canonical_root(root: &Path) -> Result<PathBuf> {
     tokio::fs::create_dir_all(root).await?;
     Ok(dunce::canonicalize(root)?)
@@ -305,11 +425,19 @@ async fn prune(mirror: &Path) -> Result<()> {
 
 async fn unregister(mirror: &Path, worktree: &Path) -> Result<()> {
     Invocation::git(mirror)
-        .args(["worktree", "remove", "--force"])
+        .args(["worktree", "remove", "--force", "--force"])
         .arg(worktree)
         .run(WORKTREE_TIMEOUT)
         .await?;
     prune(mirror).await
+}
+
+async fn unlock(mirror: &Path, worktree: &Path) {
+    let _ = Invocation::git(mirror)
+        .args(["worktree", "unlock"])
+        .arg(worktree)
+        .run(WORKTREE_TIMEOUT)
+        .await;
 }
 
 async fn add_worktree(mirror: &Path, host: &str, target: &Path, reference: &str) -> Result<()> {
@@ -321,7 +449,10 @@ async fn add_worktree(mirror: &Path, host: &str, target: &Path, reference: &str)
             .run(WORKTREE_TIMEOUT)
     };
     match attempt().await {
-        Err(WorktreeError::Git { stderr, .. }) if stderr.contains("already registered") => {
+        Err(WorktreeError::Git { stderr, .. })
+            if stderr.contains("already registered") || stderr.contains("locked") =>
+        {
+            unlock(mirror, target).await;
             prune(mirror).await?;
             attempt().await.map(drop)
         }
@@ -392,6 +523,126 @@ mod tests {
             .planned_path("github.com", "nuria-tech/nuria-auth", 1, session)
             .unwrap();
         assert_eq!(path.parent(), pr.parent());
+    }
+
+    #[test]
+    fn planned_member_path_is_a_related_looking_slot_beside_the_repo_worktrees() {
+        let manager = manager();
+        let session = "0190a3b27c117e2f9a10";
+        let path = manager
+            .planned_member_path("github.com", "nuria-tech/nuria-auth", 7, session)
+            .unwrap();
+        assert_eq!(
+            path,
+            Path::new("data/worktrees/github.com/nuria-tech/nuria-auth/rel-pr-7-0190a3b27c11")
+        );
+        let pr = manager
+            .planned_path("github.com", "nuria-tech/nuria-auth", 7, session)
+            .unwrap();
+        assert_eq!(path.parent(), pr.parent());
+        assert_ne!(path, pr);
+        assert!(
+            manager
+                .planned_member_path("github.com", "../x", 7, session)
+                .is_err()
+        );
+        assert!(
+            manager
+                .planned_member_path("github.com", "o/r", 7, "../x")
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_member_rejects_invalid_repo_and_host_before_touching_disk() {
+        let manager = manager();
+        assert!(matches!(
+            manager.prepare_member("github.com", "../x", 7, "abc").await,
+            Err(WorktreeError::InvalidRepo(_))
+        ));
+        assert!(matches!(
+            manager.prepare_member("a/b", "o/r", 7, "abc").await,
+            Err(WorktreeError::InvalidRepo(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn discarding_a_member_slot_removes_it_like_any_session_worktree() {
+        let dir = std::env::temp_dir().join(format!("argon-member-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manager = WorktreeManager::new(&Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+        });
+        let member = manager
+            .planned_member_path("github.com", "o/r", 7, "0190a3b27c117e2f9a10")
+            .unwrap();
+        std::fs::create_dir_all(member.join("src")).unwrap();
+
+        let discarded = manager.discard(&member).await;
+
+        let gone = !member.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(discarded.is_ok() && gone);
+    }
+
+    #[test]
+    fn planned_context_dir_is_a_related_looking_folder_beside_the_sessions() {
+        let manager = manager();
+        let path = manager.planned_context_dir("0190a3b27c117e2f9a10").unwrap();
+        assert_eq!(path, Path::new("data/sessions/rel-ctx-0190a3b27c11"));
+        assert!(manager.planned_context_dir("../x").is_err());
+    }
+
+    #[tokio::test]
+    async fn removing_a_context_dir_deletes_it_and_nothing_else_under_sessions() {
+        let dir = std::env::temp_dir().join(format!("argon-context-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manager = WorktreeManager::new(&Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+        });
+        let context = manager.planned_context_dir("abc123").unwrap();
+        let other = dir.join("data").join("sessions").join("keep-me");
+        for folder in [&context, &other] {
+            std::fs::create_dir_all(folder.join("antes")).unwrap();
+        }
+
+        manager.remove(&context).await.unwrap();
+        let other_result = manager.remove(&other).await;
+        manager.remove(&context).await.unwrap();
+
+        let context_gone = !context.exists();
+        let other_kept = other.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(context_gone);
+        assert!(other_result.is_err() && other_kept);
+    }
+
+    #[tokio::test]
+    async fn removing_or_discarding_a_shared_snapshot_leaves_it_in_place() {
+        let dir = std::env::temp_dir().join(format!("argon-snapshot-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manager = WorktreeManager::new(&Paths {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+        });
+        let parent = dir.join("data/worktrees/github.com/o/r");
+        let snapshot = parent.join("rel-sha-ef2d37d3a1b2");
+        let session_slot = parent.join("rel-0190a3b27c11");
+        for folder in [&snapshot, &session_slot] {
+            std::fs::create_dir_all(folder.join("src")).unwrap();
+        }
+
+        manager.remove(&snapshot).await.unwrap();
+        manager.discard(&snapshot).await.unwrap();
+        let discarded = manager.discard(&session_slot).await;
+
+        let snapshot_kept = snapshot.join("src").exists();
+        let slot_gone = !session_slot.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(snapshot_kept);
+        assert!(discarded.is_ok() && slot_gone);
     }
 
     #[test]

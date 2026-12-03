@@ -1,3 +1,4 @@
+use argon_core::{PrKey, SessionKind};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
@@ -10,7 +11,7 @@ use gpui_kit::{
 use super::labels;
 use super::pr_view::PrView;
 use crate::agents::SessionCard;
-use crate::workspace::{SessionPlacement, Workspace};
+use crate::workspace::{SessionPlacement, Workspace, subject_item};
 
 const MAX_SESSION_CHIPS: usize = 3;
 
@@ -20,12 +21,16 @@ pub(crate) fn split_overflow(total: usize) -> (usize, usize) {
 }
 
 pub(crate) fn chip_label(card: &SessionCard) -> String {
-    format!(
+    let label = format!(
         "{} · {} · {}",
         labels::session_kind(card.kind),
         card.agent,
         labels::session_status(card.status)
-    )
+    );
+    match card.joint_mark() {
+        Some(mark) => format!("{label} · {mark}"),
+        None => label,
+    }
 }
 
 pub(crate) fn open_session_beside(session_id: String, window: &mut Window, cx: &mut App) {
@@ -36,7 +41,22 @@ pub(crate) fn open_session_beside(session_id: String, window: &mut Window, cx: &
     }
 }
 
+pub(crate) fn open_session_beside_pr(
+    session_id: String,
+    pr: PrKey,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(workspace) = Workspace::global(cx) {
+        _ = workspace.update(cx, |workspace, cx| {
+            let subject = subject_item(pr, SessionKind::Review);
+            workspace.open_session_beside(session_id, subject, window, cx)
+        });
+    }
+}
+
 pub fn session_chips(
+    pr: &PrKey,
     cards: &[SessionCard],
     is_open: &dyn Fn(&str) -> bool,
     extras: Vec<AnyElement>,
@@ -56,33 +76,39 @@ pub fn session_chips(
     });
     let chips = cards.iter().take(visible).enumerate().map(|(ix, card)| {
         let id = card.id.clone();
+        let pr = pr.clone();
         Button::new(("session-chip", ix))
             .label(chip_label(card))
             .xsmall()
             .outline()
             .selected(is_open(&card.id))
             .tooltip(labels::OPEN_SESSION_BESIDE)
-            .on_click(move |_: &ClickEvent, window, cx| open_session_beside(id.clone(), window, cx))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                open_session_beside_pr(id.clone(), pr.clone(), window, cx)
+            })
     });
-    let overflow =
-        (hidden > 0).then(|| {
-            let rest: Vec<(String, String)> = cards[visible..]
-                .iter()
-                .map(|card| (card.id.clone(), chip_label(card)))
-                .collect();
-            Button::new("session-chips-overflow")
-                .label(format!("+{hidden}"))
-                .xsmall()
-                .ghost()
-                .dropdown_menu(move |menu, _, _| {
-                    rest.iter().fold(menu, |menu, (id, label)| {
-                        let id = id.clone();
-                        menu.item(PopupMenuItem::new(label.clone()).on_click(
-                            move |_, window, cx| open_session_beside(id.clone(), window, cx),
-                        ))
-                    })
+    let overflow = (hidden > 0).then(|| {
+        let pr = pr.clone();
+        let rest: Vec<(String, String)> = cards[visible..]
+            .iter()
+            .map(|card| (card.id.clone(), chip_label(card)))
+            .collect();
+        Button::new("session-chips-overflow")
+            .label(format!("+{hidden}"))
+            .xsmall()
+            .ghost()
+            .dropdown_menu(move |menu, _, _| {
+                rest.iter().fold(menu, |menu, (id, label)| {
+                    let id = id.clone();
+                    let pr = pr.clone();
+                    menu.item(
+                        PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
+                            open_session_beside_pr(id.clone(), pr.clone(), window, cx)
+                        }),
+                    )
                 })
-        });
+            })
+    });
     Some(
         h_flex()
             .flex_wrap()
@@ -119,6 +145,7 @@ mod tests {
             elapsed: SharedString::default(),
             created_at: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
             note: None,
+            joint: false,
             controls: SessionControls {
                 id: "s1".into(),
                 status,
@@ -145,6 +172,16 @@ mod tests {
         assert_eq!(
             chip_label(&card(SessionKind::Summary, CardStatus::Failed)),
             "Summary · Claude Code · falhou"
+        );
+    }
+
+    #[test]
+    fn joint_session_chip_carries_the_joint_mark() {
+        let mut joint = card(SessionKind::Review, CardStatus::Running);
+        joint.joint = true;
+        assert_eq!(
+            chip_label(&joint),
+            "Review · Claude Code · rodando · conjunto"
         );
     }
 

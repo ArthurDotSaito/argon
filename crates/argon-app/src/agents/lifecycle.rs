@@ -53,8 +53,16 @@ fn removable_related(row: Option<SessionRow>) -> Vec<PathBuf> {
 
 async fn stored_related(store: &StoreHandle, id: &str) -> Result<Vec<PathBuf>, String> {
     let id = id.to_owned();
-    let row = flatten(store.call(move |store| store.session(&id)).await)?;
-    Ok(removable_related(row))
+    let (row, members) = flatten(
+        store
+            .call(move |store| -> argon_store::Result<_> {
+                Ok((store.session(&id)?, store.session_members(&id)?))
+            })
+            .await,
+    )?;
+    let mut paths = removable_related(row);
+    paths.extend(members.into_iter().map(|member| member.worktree));
+    Ok(paths)
 }
 
 async fn remove_all(worktrees: &WorktreeManager, paths: &[PathBuf]) -> Result<(), String> {

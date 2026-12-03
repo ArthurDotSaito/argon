@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use argon_core::{Finding, Severity, Side};
+use argon_core::{Finding, PrRef, Severity, Side};
 use chrono::Utc;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
@@ -11,8 +11,10 @@ use crate::agents::{FindingState, SessionStatus, StoredFinding, invalid};
 use crate::error::Result;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const FINDING_COLUMNS: &str =
-    "id, session_id, severity, path, line, side, title, body, suggestion, state";
+const FINDING_COLUMNS: &str = "f.id, f.session_id, f.severity, f.path, f.line, f.side, f.title, \
+     f.body, f.suggestion, f.state, f.target_pr_id, m.repo, m.number";
+const FINDING_FROM: &str = "FROM findings f LEFT JOIN agent_session_members m
+     ON m.session_id = f.session_id AND m.pr_id = f.target_pr_id";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionWrite {
@@ -20,6 +22,14 @@ pub struct SessionWrite {
     pub events: Vec<(i64, String)>,
     pub status: Option<SessionStatus>,
     pub model: Option<String>,
+}
+
+fn target_ref(row: &Row<'_>) -> rusqlite::Result<Option<PrRef>> {
+    let repo: Option<String> = row.get(11)?;
+    let number: Option<i64> = row.get(12)?;
+    Ok(repo
+        .zip(number)
+        .map(|(repo, number)| PrRef::new(&repo, u64::try_from(number).unwrap_or_default())))
 }
 
 fn finding_from_row(row: &Row<'_>) -> rusqlite::Result<StoredFinding> {
@@ -38,8 +48,10 @@ fn finding_from_row(row: &Row<'_>) -> rusqlite::Result<StoredFinding> {
             title: row.get(6)?,
             body: row.get(7)?,
             suggestion: row.get(8)?,
+            target: target_ref(row)?,
         },
         state: FindingState::parse(&state).ok_or_else(|| invalid(9, "state", &state))?,
+        target_pr_id: row.get(10)?,
     })
 }
 
@@ -134,13 +146,38 @@ impl Store {
         let tx = self.conn.transaction()?;
         let mut saved = Vec::with_capacity(findings.len());
         for finding in findings {
+            let target_pr_id = match finding.target.as_ref() {
+                None => None,
+                Some(target) => {
+                    let member = tx
+                        .query_row(
+                            "SELECT pr_id FROM agent_session_members
+                             WHERE session_id = ?1 AND repo = ?2 COLLATE NOCASE AND number = ?3",
+                            params![id, target.repo, i64::try_from(target.number).unwrap_or(-1)],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    if member.is_none() {
+                        tracing::warn!(
+                            session = %id,
+                            repo = %target.repo,
+                            number = target.number,
+                            title = %finding.title,
+                            "dropping finding aimed at a PR that is not a session member"
+                        );
+                        continue;
+                    }
+                    member
+                }
+            };
             let existing = tx
                 .query_row(
                     &format!(
-                        "SELECT {FINDING_COLUMNS} FROM findings
-                         WHERE session_id = ?1 AND path = ?2 AND line = ?3 AND title = ?4"
+                        "SELECT {FINDING_COLUMNS} {FINDING_FROM}
+                         WHERE f.session_id = ?1 AND f.path = ?2 AND f.line = ?3 AND f.title = ?4
+                           AND f.target_pr_id IS ?5"
                     ),
-                    params![id, finding.file, finding.line, finding.title],
+                    params![id, finding.file, finding.line, finding.title, target_pr_id],
                     finding_from_row,
                 )
                 .optional()?;
@@ -150,8 +187,9 @@ impl Store {
             }
             tx.execute(
                 "INSERT INTO findings
-                    (session_id, severity, path, line, side, title, body, suggestion, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    (session_id, severity, path, line, side, title, body, suggestion, state,
+                     target_pr_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     id,
                     finding.severity.as_str(),
@@ -162,14 +200,15 @@ impl Store {
                     finding.body,
                     finding.suggestion,
                     FindingState::New.as_str(),
+                    target_pr_id,
                 ],
             )?;
-            saved.push(StoredFinding {
-                id: tx.last_insert_rowid(),
-                session_id: id.to_owned(),
-                finding: finding.clone(),
-                state: FindingState::New,
-            });
+            let row_id = tx.last_insert_rowid();
+            saved.push(tx.query_row(
+                &format!("SELECT {FINDING_COLUMNS} {FINDING_FROM} WHERE f.id = ?1"),
+                params![row_id],
+                finding_from_row,
+            )?);
         }
         tx.commit()?;
         Ok(saved)
@@ -177,7 +216,7 @@ impl Store {
 
     pub fn findings(&self, session_id: &str) -> Result<Vec<StoredFinding>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {FINDING_COLUMNS} FROM findings WHERE session_id = ?1 ORDER BY id"
+            "SELECT {FINDING_COLUMNS} {FINDING_FROM} WHERE f.session_id = ?1 ORDER BY f.id"
         ))?;
         let rows = stmt
             .query_map(params![session_id], finding_from_row)?

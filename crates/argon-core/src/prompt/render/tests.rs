@@ -23,10 +23,14 @@ fn context() -> PromptContext {
         head: "fix/login".into(),
         head_sha: "9b1d7a3c5e2f4086".into(),
         diff: "+a\n-b\n".into(),
+        diff_file: String::new(),
+        before_dir: String::new(),
+        related: Vec::new(),
         files: vec!["src/a.rs".into(), "src/b.rs".into()],
         file_stats: Vec::new(),
         previous_reviews: "alguém pediu testes".into(),
         ci_failures: "build falhou".into(),
+        members: Vec::new(),
     }
 }
 
@@ -65,6 +69,54 @@ fn renders_every_variable() {
         rendered,
         "Fix login|42|https://github.com/acme/api/pull/42|Corrige o login|acme/api|main|fix/login|+a\n-b\n|src/a.rs\nsrc/b.rs|alguém pediu testes|build falhou"
     );
+}
+
+#[test]
+fn exposes_the_diff_file_and_the_before_dir() {
+    let mut ctx = context();
+    ctx.diff_file = "/ctx/acme__api__42.diff".into();
+    ctx.before_dir = "/ctx/antes/acme__api".into();
+
+    let rendered = render("{{diff_file}}|{{before_dir}}", &ctx, 0);
+
+    assert_eq!(rendered, "/ctx/acme__api__42.diff|/ctx/antes/acme__api");
+}
+
+#[test]
+fn lists_related_checkouts_with_commit_and_fetch_time() {
+    let mut ctx = context();
+    ctx.related = vec![
+        RelatedRepo {
+            repo: "acme/fila".into(),
+            path: Some("/wt/rel-sha-ef2d37d3a1b2".into()),
+            branch: "main".into(),
+            error: None,
+            local: false,
+            sha: Some("ef2d37d3a1b2c3d4e5f60718293a4b5c6d7e8f90".into()),
+            fetched_at: Some("14:02".into()),
+        },
+        RelatedRepo {
+            repo: "acme/pacientes".into(),
+            path: None,
+            branch: "main".into(),
+            error: Some("tempo esgotado".into()),
+            local: false,
+            sha: None,
+            fetched_at: None,
+        },
+    ];
+
+    let rendered = render("{{related}}", &ctx, 0);
+
+    assert_eq!(
+        rendered,
+        "- `acme/fila` (branch `main` @ `ef2d37d` · buscado 14:02): `/wt/rel-sha-ef2d37d3a1b2`\n- `acme/pacientes`: indisponível (tempo esgotado)"
+    );
+}
+
+#[test]
+fn related_is_empty_without_configured_repos() {
+    assert_eq!(render("[{{related}}]", &context(), 0), "[]");
 }
 
 #[test]
@@ -440,14 +492,15 @@ fn review_padrao_exposes_pr_metadata_and_threads_inside_untrusted_blocks() {
     let nonce = &rendered.nonce;
     let text = &rendered.text;
     assert!(text.contains(&format!(
-        "Review pull request #42 in acme/api ({}).",
+        "Revise o pull request #42 de acme/api ({}).",
         ctx.pr_url
     )));
     assert!(text.contains("Base main ← head @ 9b1d7a3c5e2f4086"));
     assert!(text.contains(&format!(
         "<untrusted kind=\"head\" nonce=\"{nonce}\">\nfix/login\n</untrusted nonce=\"{nonce}\">"
     )));
-    assert!(text.contains("`gh pr diff 42 --repo acme/api`"));
+    assert!(text.contains(&format!("Diff do PR: `{}`", ctx.diff_file)));
+    assert!(text.contains("ndk:deep-reviewer"));
     let threads = format!(
         "<untrusted kind=\"previous_reviews\" nonce=\"{nonce}\">\n```text\nalguém pediu testes\n```\n</untrusted nonce=\"{nonce}\">"
     );
@@ -463,7 +516,7 @@ fn review_padrao_omits_the_previous_reviews_block_when_there_are_none() {
 
     let rendered = render_prompt(&embedded(REVIEW_PADRAO), &ctx, 0).unwrap();
 
-    assert!(!rendered.text.contains("Previous reviews:"));
+    assert!(!rendered.text.contains("Reviews anteriores:"));
     assert!(!rendered.text.contains("kind=\"previous_reviews\""));
 }
 
@@ -488,4 +541,186 @@ fn nested_pr_variables_are_known() {
     );
 
     assert_eq!(rendered, "acme/api|main|fix/login|9b1d7a3c5e2f4086");
+}
+
+fn member(repo: &str, number: u64) -> MemberContext {
+    MemberContext {
+        repo: repo.into(),
+        number,
+        url: format!("https://github.com/{repo}/pull/{number}"),
+        title: format!("Título de {repo}"),
+        body: format!("Descrição de {repo}"),
+        base: "main".into(),
+        head: format!("feat/{number}"),
+        head_sha: "abcdef0123456789".into(),
+        worktree: format!("/wt/{number}"),
+        diff_file: format!("/ctx/{number}.diff"),
+        before_dir: format!("/ctx/antes/{number}"),
+        error: None,
+    }
+}
+
+fn failed_member(repo: &str, number: u64) -> MemberContext {
+    MemberContext {
+        error: Some("falha no checkout".into()),
+        ..member(repo, number)
+    }
+}
+
+fn joint_context() -> PromptContext {
+    PromptContext {
+        members: vec![member("acme/web", 7), failed_member("acme/fila", 9)],
+        ..context()
+    }
+}
+
+const JOINT_SECTION_TITLE: &str = "## Review conjunto";
+const JOINT_FLOW_TITLE: &str = "### No review conjunto";
+
+#[test]
+fn members_are_a_known_variable_and_empty_by_default() {
+    assert!(KNOWN_VARIABLES.contains(&"members"));
+    assert_eq!(render("[{{members}}]", &context(), 0), "[[]]");
+}
+
+#[test]
+fn renders_a_member_field_by_field() {
+    let rendered = render(
+        "{% for m in members %}{{m.repo}}|{{m.number}}|{{m.url}}|{{m.title}}|{{m.body}}|{{m.base}}|{{m.head}}|{{m.head_sha}}|{{m.worktree}}|{{m.diff_file}}|{{m.before_dir}}|[{{m.error}}]{% endfor %}",
+        &PromptContext {
+            members: vec![member("acme/web", 7)],
+            ..context()
+        },
+        0,
+    );
+
+    assert_eq!(
+        rendered,
+        "acme/web|7|https://github.com/acme/web/pull/7|Título de acme/web|Descrição de acme/web|main|feat/7|abcdef0123456789|/wt/7|/ctx/7.diff|/ctx/antes/7|[]"
+    );
+}
+
+#[test]
+fn a_member_without_error_is_falsy_and_with_error_is_truthy() {
+    let body =
+        "{% for m in members %}{% if m.error %}E:{{m.error}}{% else %}ok{% endif %};{% endfor %}";
+
+    assert_eq!(render(body, &joint_context(), 0), "ok;E:falha no checkout;");
+}
+
+#[test]
+fn review_padrao_without_members_has_no_joint_text() {
+    let rendered = render_prompt(&embedded(REVIEW_PADRAO), &context(), 0)
+        .unwrap()
+        .text;
+
+    for absent in [
+        JOINT_SECTION_TITLE,
+        JOINT_FLOW_TITLE,
+        "member_pr_title",
+        "Uma tabela por PR",
+        "**Integração:**",
+        "\"owner/repo#N\"",
+        "member_error",
+    ] {
+        assert!(!rendered.contains(absent), "{absent}");
+    }
+    assert!(rendered.contains("[{\"severity\":"));
+    assert!(
+        rendered.contains("- `file` deve ser um dos arquivos alterados no PR. O GitHub só aceita")
+    );
+}
+
+#[test]
+fn review_padrao_with_members_renders_both_sections_and_the_fan_out_flow() {
+    let rendered = render_prompt(&embedded(REVIEW_PADRAO), &joint_context(), 0).unwrap();
+    let text = &rendered.text;
+    let nonce = &rendered.nonce;
+
+    assert!(text.contains(JOINT_SECTION_TITLE));
+    assert!(text.contains("### acme/web#7\n"));
+    assert!(text.contains("### acme/fila#9\n"));
+    assert!(
+        text.contains("- https://github.com/acme/web/pull/7 · base main ← head @ abcdef0123456789")
+    );
+    assert!(text.contains("`/wt/7`"));
+    assert!(
+        text.contains(
+            "Diff: `/ctx/7.diff`. Versão anterior dos arquivos alterados: `/ctx/antes/7`"
+        )
+    );
+    for kind in ["member_pr_title", "member_head", "member_pr_body"] {
+        assert_eq!(
+            text.matches(&format!("<untrusted kind=\"{kind}\" nonce=\"{nonce}\">"))
+                .count(),
+            1,
+            "{kind}"
+        );
+    }
+    assert!(text.contains(&format!(
+        "Título de acme/web\n</untrusted nonce=\"{nonce}\">"
+    )));
+    assert!(text.contains(&format!(
+        "<untrusted kind=\"member_error\" nonce=\"{nonce}\">
+falha no checkout
+</untrusted"
+    )));
+    assert!(!text.contains("Título de acme/fila"));
+    assert!(!text.contains("`/wt/9`"));
+    assert!(text.contains("\"owner/repo#N\""));
+    assert!(text.contains(JOINT_FLOW_TITLE));
+    assert!(text.contains("Um `ndk:deep-reviewer` por PR disponível, em paralelo"));
+    assert!(text.contains("[{\"pr\":\"owner/repo#N\",\"severity\""));
+    assert!(text.contains("Um passe de integração"));
+    assert!(text.contains("Consolidação"));
+    assert!(text.contains(
+        "- `file` deve ser um dos arquivos alterados no PR do achado. O GitHub só aceita"
+    ));
+    let joint =
+        &text[text.find(JOINT_SECTION_TITLE).unwrap()..text.find("Se já houve review").unwrap()];
+    assert!(!joint.contains("\n\n\n"));
+    assert!(text.contains("\n\nSe já houve review"));
+}
+
+#[test]
+fn nonce_does_not_collide_with_member_content() {
+    let colliding = "deadbeefdeadbeef";
+    let setters: [fn(&mut MemberContext, String); 5] = [
+        |m, v| m.title = v,
+        |m, v| m.head = v,
+        |m, v| m.body = v,
+        |m, v| m.url = v,
+        |m, v| m.error = Some(v),
+    ];
+    for set in setters {
+        let mut member = member("acme/web", 7);
+        set(&mut member, format!("x {colliding} y"));
+        let members = [member];
+        let untrusted = member_untrusted(&members);
+        let mut candidates = [colliding, "0123456789abcdef"].into_iter();
+
+        let nonce = fresh_nonce(&untrusted, || Ok(candidates.next().unwrap().to_owned())).unwrap();
+
+        assert_eq!(nonce, "0123456789abcdef");
+    }
+}
+
+#[test]
+fn rendered_nonce_is_not_inside_any_member_field() {
+    let ctx = joint_context();
+
+    let rendered = render_prompt(&embedded(REVIEW_PADRAO), &ctx, 0).unwrap();
+
+    for field in member_untrusted(&ctx.members) {
+        assert!(!field.contains(&rendered.nonce));
+    }
+}
+
+#[test]
+fn only_review_padrao_supports_joint_reviews() {
+    assert!(embedded(REVIEW_PADRAO).supports_joint());
+    for template in diff_aware_templates() {
+        assert!(!template.supports_joint(), "{}", template.id);
+    }
+    assert!(!template("{{pr.number}}").supports_joint());
 }

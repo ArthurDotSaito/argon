@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use argon_core::{AgentKind, Finding, PrKey, SessionKind};
+use argon_core::{AgentKind, Finding, PrKey, PrRef, ReviewMember, SessionKind};
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::types::Type;
 use rusqlite::{OptionalExtension, Row, params};
@@ -133,6 +134,7 @@ pub struct StoredFinding {
     pub session_id: String,
     pub finding: Finding,
     pub state: FindingState,
+    pub target_pr_id: Option<String>,
 }
 
 pub(crate) fn invalid(index: usize, kind: &str, value: &str) -> rusqlite::Error {
@@ -150,6 +152,23 @@ fn session_kind(value: &str) -> Option<SessionKind> {
         "summary" => Some(SessionKind::Summary),
         _ => None,
     }
+}
+
+fn member_from_row(row: &Row<'_>) -> rusqlite::Result<ReviewMember> {
+    let allowed: String = row.get(5)?;
+    let worktree: String = row.get(6)?;
+    Ok(ReviewMember {
+        pr: PrKey::new(row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+        pr_ref: PrRef {
+            repo: row.get(2)?,
+            number: u64::try_from(row.get::<_, i64>(3)?)
+                .map_err(|_| invalid(3, "number", "negative"))?,
+        },
+        head_oid: row.get(4)?,
+        allowed_files: serde_json::from_str(&allowed)
+            .map_err(|_| invalid(5, "allowed_files", &allowed))?,
+        worktree: PathBuf::from(worktree),
+    })
 }
 
 fn agent_key(kind: AgentKind) -> Result<String> {
@@ -301,6 +320,64 @@ impl Store {
             )
             .optional()?;
         Ok(row)
+    }
+
+    pub fn save_session_members(&mut self, session: &str, members: &[ReviewMember]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM agent_session_members WHERE session_id = ?1",
+            params![session],
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO agent_session_members
+                    (session_id, host, pr_id, repo, number, head_oid, allowed_files, worktree_path)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for member in members {
+                insert.execute(params![
+                    session,
+                    member.pr.host,
+                    member.pr.id.0,
+                    member.pr_ref.repo.to_ascii_lowercase(),
+                    i64::try_from(member.pr_ref.number).unwrap_or(i64::MAX),
+                    member.head_oid,
+                    serde_json::to_string(&member.allowed_files)?,
+                    member.worktree.to_string_lossy(),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn session_members(&self, session: &str) -> Result<Vec<ReviewMember>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT host, pr_id, repo, number, head_oid, allowed_files, worktree_path
+             FROM agent_session_members WHERE session_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt
+            .query_map(params![session], member_from_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn all_session_members(&self) -> Result<HashMap<String, Vec<PrKey>>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT session_id, host, pr_id FROM agent_session_members ORDER BY rowid")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                PrKey::new(row.get::<_, String>(1)?, row.get::<_, String>(2)?),
+            ))
+        })?;
+        let mut members: HashMap<String, Vec<PrKey>> = HashMap::new();
+        for row in rows {
+            let (session, pr) = row?;
+            members.entry(session).or_default().push(pr);
+        }
+        Ok(members)
     }
 
     pub fn sessions(&self) -> Result<Vec<SessionRow>> {

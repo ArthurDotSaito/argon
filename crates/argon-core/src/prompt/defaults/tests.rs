@@ -116,13 +116,21 @@ const V2_REVIEW_PADRAO: &str = include_str!("../testdata/review-padrao.v2.md");
 const V3_REVIEW_PADRAO: &str = include_str!("../testdata/review-padrao.v3.md");
 const V2_SEGURANCA: &str = include_str!("../testdata/seguranca.v2.md");
 const V2_PERFORMANCE: &str = include_str!("../testdata/performance.v2.md");
+const RETIRED_BEFORE_DEEP_REVIEW: [(&str, &str); 3] = [
+    (
+        "review-padrao",
+        include_str!("../testdata/review-padrao.v4.md"),
+    ),
+    ("seguranca", include_str!("../testdata/seguranca.v3.md")),
+    ("performance", include_str!("../testdata/performance.v3.md")),
+];
 
 fn expected_version(id: &str) -> u32 {
     match id {
-        "review-padrao" => 4,
+        "review-padrao" => 5,
         "plan-padrao" => 1,
         "resumo-padrao" => 3,
-        _ => 3,
+        _ => 4,
     }
 }
 
@@ -302,5 +310,35 @@ fn embedded_review_templates_contain_the_profile_slot_and_the_others_do_not() {
             usize::from(expected),
             "{id}"
         );
+    }
+}
+
+#[test]
+fn unedited_versions_retired_by_the_deep_review_are_upgraded() {
+    let dir = TempDir::new("ensure-upgrades-deep-review");
+    for (id, source) in RETIRED_BEFORE_DEEP_REVIEW {
+        assert!(is_previous_version(id, &content_hash(source)), "{id}");
+        fs::write(dir.path().join(format!("{id}.md")), source).unwrap();
+    }
+
+    ensure_default_templates(dir.path()).unwrap();
+
+    for (id, _) in RETIRED_BEFORE_DEEP_REVIEW {
+        let written = fs::read_to_string(dir.path().join(format!("{id}.md"))).unwrap();
+        assert_eq!(written, embedded_source(id), "{id}");
+    }
+}
+
+#[test]
+fn review_templates_dispatch_the_ndk_deep_reviewer_with_the_files_on_disk() {
+    for id in ["review-padrao", "seguranca", "performance"] {
+        let source = embedded_source(id);
+        assert!(source.contains("ndk:deep-reviewer"), "{id}");
+        assert!(source.contains("{{diff_file}}"), "{id}");
+        assert!(source.contains("{{before_dir}}"), "{id}");
+        assert!(source.contains("{{related}}"), "{id}");
+        let slot = source.find(PROFILE_SLOT).unwrap();
+        let dispatch = source.find("ndk:deep-reviewer").unwrap();
+        assert_eq!(dispatch > slot, id == "review-padrao", "{id}");
     }
 }
