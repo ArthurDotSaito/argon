@@ -6,7 +6,6 @@ mod summaries;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use argon_agents::{AgentSessionHandle, ModelInfo};
 use argon_core::{PermissionMode, PrKey, PrRef, ReviewMember, SessionKind};
@@ -15,7 +14,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{App, Context, EventEmitter, SharedString, Subscription, Task};
 
 use super::card_status::{CardStatus, ResumeAction, card_status, resume_action};
-use super::diff_lines::DiffLines;
 use super::finding_set::{FindingSet, SeverityCounts};
 use super::lifecycle::APP_CLOSED_REASON;
 use super::transcript::Transcript;
@@ -23,6 +21,7 @@ use crate::inbox::InboxModel;
 use crate::review::{DraftsBus, DraftsChanged};
 
 use crate::services::{AppServices, Services, flatten};
+pub use diff::{DiffSource, DiffState, FileDiff, PrFiles};
 pub use plans::PlanBusy;
 use plans::PlanDrafts;
 use summaries::SummaryState;
@@ -60,8 +59,7 @@ pub struct ThreadModel {
     findings: FindingSet,
     members: Vec<ReviewMember>,
     members_loaded: bool,
-    member_diffs: HashMap<PrKey, Arc<DiffLines>>,
-    member_diffs_requested: HashSet<PrKey>,
+    member_diffs: HashMap<PrKey, DiffState>,
     plans: PlanDrafts,
     summaries: SummaryState,
     models: Vec<ModelInfo>,
@@ -74,8 +72,8 @@ pub struct ThreadModel {
     services: Option<Services>,
     feed: Option<Task<()>>,
     notice: Option<SharedString>,
-    diff_lines: Option<Arc<DiffLines>>,
-    diff_requested: bool,
+    origin_diff: Option<DiffState>,
+    origin_diff_wanted: bool,
     _drafts: Option<Subscription>,
 }
 
@@ -114,7 +112,6 @@ impl ThreadModel {
             members: Vec::new(),
             members_loaded: false,
             member_diffs: HashMap::new(),
-            member_diffs_requested: HashSet::new(),
             plans: PlanDrafts::default(),
             summaries: SummaryState::default(),
             models: Vec::new(),
@@ -129,8 +126,8 @@ impl ThreadModel {
                 .map(|global| global.0.clone()),
             feed: None,
             notice: None,
-            diff_lines: None,
-            diff_requested: false,
+            origin_diff: None,
+            origin_diff_wanted: false,
             _drafts: None,
         }
     }

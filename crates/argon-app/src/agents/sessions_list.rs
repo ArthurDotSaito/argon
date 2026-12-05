@@ -22,6 +22,7 @@ pub struct SessionCard {
     pub agent: SharedString,
     pub model: SharedString,
     pub status: CardStatus,
+    pub running_subagents: usize,
     pub counts: SeverityCounts,
     pub elapsed: SharedString,
     pub created_at: DateTime<Utc>,
@@ -101,6 +102,7 @@ impl SessionCard {
             agent: info.agent_label.into(),
             model: info.model_label.clone().into(),
             status: thread.card_status(),
+            running_subagents: thread.transcript().running_subagents(),
             counts: thread.counts(),
             elapsed: duration_label(thread.elapsed(now)).into(),
             created_at: info.created_at,
@@ -137,6 +139,7 @@ impl SessionCard {
             agent: info.agent_label.into(),
             model: info.model_label.clone().into(),
             status,
+            running_subagents: 0,
             counts,
             elapsed: match status {
                 CardStatus::Archived => SharedString::default(),

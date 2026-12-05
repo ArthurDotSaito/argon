@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 
 use crate::registry::ModelInfo;
 use crate::session::{
-    ALLOW_ALWAYS, ALLOW_ONCE, AgentEvent, PERMISSIONS_KIND, PermissionAnswer, PermissionAsk,
-    PermissionOption, REJECT_ONCE, ToolStatus, native_options_for, native_options_with_session,
+    ALLOW_ALWAYS, ALLOW_ONCE, AgentEvent, Attachment, PERMISSIONS_KIND, PermissionAnswer,
+    PermissionAsk, PermissionOption, REJECT_ONCE, ToolStatus, native_options_for,
+    native_options_with_session,
 };
 use crate::util::json_text;
 
@@ -452,6 +453,21 @@ pub(crate) fn turn_params(
     });
     set_optional(&mut params, "model", model);
     set_optional(&mut params, "effort", effort);
+    params
+}
+
+pub(crate) fn with_images(mut params: Value, attachments: &[Attachment]) -> Value {
+    if attachments.is_empty() {
+        return params;
+    }
+    let mut input: Vec<Value> = attachments
+        .iter()
+        .map(|attachment| json!({"type": "localImage", "path": attachment.path}))
+        .collect();
+    if let Some(Value::Array(items)) = params.get_mut("input") {
+        input.extend(items.drain(..).filter(|item| item["text"] != json!("")));
+    }
+    params["input"] = Value::Array(input);
     params
 }
 

@@ -3,11 +3,13 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::registry::ModelInfo;
-use crate::session::{AgentEvent, PermissionAsk, ToolStatus, native_options_for};
+use crate::session::{
+    AgentEvent, EncodedImage, PermissionAsk, SUBAGENT_KIND, ToolStatus, native_options_for,
+};
 use crate::util::json_text;
 
 const OUTPUT_LIMIT: usize = 8000;
-const SUBJECT_LIMIT: usize = 120;
+const SUBJECT_LIMIT: usize = 400;
 const SUBJECT_KEYS: [&str; 6] = ["filePath", "path", "pattern", "command", "url", "query"];
 const COMMAND_KEY: &str = "command";
 const TODO_WRITE: &str = "todowrite";
@@ -87,6 +89,7 @@ pub(crate) fn kind_for(name: &str) -> &'static str {
         "edit" | "write" | "patch" | "multiedit" => "edit",
         "bash" | "shell" => "execute",
         "webfetch" | "websearch" | "codesearch" => "fetch",
+        "task" => SUBAGENT_KIND,
         _ => "other",
     }
 }
@@ -141,8 +144,15 @@ pub(crate) fn create_session_body(directory: &str) -> Value {
     json!({"location": {"directory": directory}})
 }
 
-pub(crate) fn prompt_body(text: &str) -> Value {
-    json!({"text": text})
+pub(crate) fn prompt_body(text: &str, images: &[(String, EncodedImage)]) -> Value {
+    if images.is_empty() {
+        return json!({"text": text});
+    }
+    let files: Vec<Value> = images
+        .iter()
+        .map(|(name, image)| json!({"uri": image.data_url(), "name": name}))
+        .collect();
+    json!({"text": text, "files": files})
 }
 
 pub(crate) fn model_body(provider_id: &str, model_id: &str, variant: Option<&str>) -> Value {
@@ -227,6 +237,12 @@ fn todo_items(input: &Value) -> Vec<String> {
 }
 
 fn tool_title(name: &str, input: &Value) -> String {
+    if kind_for(name) == SUBAGENT_KIND
+        && let Some(description) =
+            json_text(input, "description").filter(|text| !text.trim().is_empty())
+    {
+        return sanitize(&description, SUBJECT_LIMIT);
+    }
     let name = sanitize(name, SUBJECT_LIMIT);
     let subject = SUBJECT_KEYS.iter().find_map(|key| {
         json_text(input, key)

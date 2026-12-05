@@ -10,13 +10,13 @@ use tokio::time::Instant;
 
 use super::protocol::{
     CodexEvent, CodexRequest, Decoder, approval_response, default_model, interrupt_params,
-    message_turn, parse_models, turn_id, turn_params, with_mode,
+    message_turn, parse_models, turn_id, turn_params, with_images, with_mode,
 };
 use crate::jsonrpc::{Incoming, RpcClient};
 use crate::registry::{AgentSpec, ModelInfo};
 use crate::session::{
-    ALLOW_ONCE, AgentEvent, Command, DriverFuture, DriverRun, PermissionAnswer, PermissionAsk,
-    PermissionReply, Ready, Result, SessionError, Shared, StderrTail, with_stderr,
+    ALLOW_ONCE, AgentEvent, Attachment, Command, DriverFuture, DriverRun, PermissionAnswer,
+    PermissionAsk, PermissionReply, Ready, Result, SessionError, Shared, StderrTail, with_stderr,
 };
 
 #[path = "driver_launch.rs"]
@@ -131,9 +131,9 @@ impl Session {
             };
             match wake {
                 Wake::Command(None | Some(Command::Shutdown)) => return Ok(true),
-                Wake::Command(Some(Command::Prompt(text))) => {
+                Wake::Command(Some(Command::Prompt { text, attachments })) => {
                     let paused = *awaiting.borrow();
-                    self.prompt(text, paused).await;
+                    self.prompt(text, attachments, paused).await;
                 }
                 Wake::Command(Some(Command::Cancel)) => self.cancel(),
                 Wake::Command(Some(Command::SetModel { model, reply })) => {
@@ -280,20 +280,23 @@ impl Session {
         }
     }
 
-    async fn prompt(&mut self, text: String, paused: bool) {
+    async fn prompt(&mut self, text: String, attachments: Vec<Attachment>, paused: bool) {
         if self.turns.in_turn() {
             self.shared.emit(AgentEvent::Error(BUSY_TURN.to_owned()));
             return;
         }
         self.apply_pending_mode();
-        self.shared.begin_turn(&text);
+        self.shared.begin_turn_with(&text, &attachments);
         if let Err(error) = self.ensure_process().await {
             let message = format!("não consegui reiniciar o Codex: {error}");
             self.shared.fail(with_stderr(message, &self.shared));
             return;
         }
         let params = with_mode(
-            turn_params(&self.thread, &text, self.chosen_model.as_deref(), None),
+            with_images(
+                turn_params(&self.thread, &text, self.chosen_model.as_deref(), None),
+                &attachments,
+            ),
             self.mode,
             self.shared.kind(),
         );

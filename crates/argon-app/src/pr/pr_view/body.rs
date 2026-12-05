@@ -4,11 +4,13 @@ use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
-    px,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 
 use super::{Load, PrTab, PrView};
+use crate::agents::agent_empty_state;
+use crate::agents::chat_layout::current_layout;
 use crate::inbox::PR_FALLBACK_TITLE;
 use crate::pr::conversation::CONTENT_MAX_WIDTH;
 use crate::pr::labels;
@@ -23,20 +25,21 @@ impl PrView {
             PrTab::Commits => self.commits.read(cx).count(),
             PrTab::Actions => self.actions.read(cx).count(),
             PrTab::Review => self.review.read(cx).count(),
+            PrTab::Agent => Some(self.agent.read(cx).cards().len()).filter(|count| *count > 0),
         }
     }
 
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> Div {
-        let items: Vec<Stateful<Div>> = PrTab::ALL
-            .iter()
+        let items: Vec<Stateful<Div>> = PrTab::visible(current_layout(cx))
+            .into_iter()
             .enumerate()
-            .map(|(ix, tab)| self.tab_item(ix, *tab, cx))
+            .map(|(ix, tab)| self.tab_item(ix, tab, cx))
             .collect();
         h_flex().px_2().gap_1().items_end().children(items)
     }
 
     fn tab_item(&self, ix: usize, tab: PrTab, cx: &mut Context<Self>) -> Stateful<Div> {
-        let selected = self.tab == tab;
+        let selected = self.visible_tab(cx) == tab;
         let failed = match tab {
             PrTab::Actions => self.actions.read(cx).failed_count(),
             _ => 0,
@@ -57,16 +60,24 @@ impl PrView {
         });
         tab_button(("pr-tab", ix), tab.icon(), tab.title(), count, selected, cx)
             .children(failed)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_tab(tab, cx)))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select_tab(tab, window, cx)
+                }),
+            )
     }
 
-    pub(super) fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self.visible_tab(cx);
+        if tab == PrTab::Agent {
+            return self.agent_body(window, cx);
+        }
         if self.detail.is_some() {
-            return match self.tab {
+            return match tab {
                 PrTab::Conversation => self.conversation.clone().into_any_element(),
                 PrTab::Commits => self.commits.clone().into_any_element(),
                 PrTab::Actions => self.actions.clone().into_any_element(),
-                PrTab::Review => self.review.clone().into_any_element(),
+                PrTab::Review | PrTab::Agent => self.review.clone().into_any_element(),
             };
         }
         match &self.load {
@@ -76,6 +87,22 @@ impl PrView {
             }
             Load::Loading | Load::Ready => skeleton().into_any_element(),
         }
+    }
+
+    fn agent_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let review = self.can_review_with_ai().then(|| {
+            Button::new("pr-agent-empty-review")
+                .icon(Icon::new(IconName::Sparkles))
+                .label(labels::AI_REVIEW)
+                .small()
+                .outline()
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.open_ai_review(window, cx)),
+                )
+        });
+        let empty = agent_empty_state(labels::NO_AGENT_SESSIONS, review, cx);
+        self.agent
+            .update(cx, |agent, cx| agent.tab_body(empty, window, cx))
     }
 
     pub(super) fn error_banner(&self, cx: &mut Context<Self>) -> Option<Div> {

@@ -1,5 +1,6 @@
 use argon_core::{AgentKind, Config, PrKey, SessionKind};
 use argon_store::{NewAgentSession, SessionStatus, Store};
+use serde_json::json;
 
 use super::*;
 use crate::Transport;
@@ -716,7 +717,9 @@ async fn fake(mode: &str) -> Fake {
 
 impl Fake {
     async fn turn(&mut self, text: &str) {
-        self.session.prompt(text.to_owned(), false).await;
+        self.session
+            .prompt(text.to_owned(), Vec::new(), false)
+            .await;
         while self.session.claude.is_some() {
             self.next_output().await;
         }
@@ -776,6 +779,121 @@ fn started_with(launch: &str, flag: &str, id: &str) -> bool {
     launch.ends_with(&format!("{flag} {id}"))
 }
 
+fn subagent_line(tools: &[(&str, &str)]) -> String {
+    let blocks: Vec<Value> = tools
+        .iter()
+        .map(|(name, command)| {
+            json!({"type": "tool_use", "id": "inner", "name": name, "input": {"command": command}})
+        })
+        .collect();
+    json!({
+        "type": "assistant",
+        "message": {"content": blocks},
+        "parent_tool_use_id": "toolu_agent",
+    })
+    .to_string()
+}
+
+async fn progress_steps(fake: &Fake) -> Vec<u32> {
+    fake.writer
+        .events_since(SESSION, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, event)| match event {
+            AgentEvent::SubagentProgress { steps, .. } => Some(steps),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn subagent_stream_emits_call_progress_and_completion_in_order() {
+    let mut fake = fake("idle").await;
+    fake.session.turns.start();
+    let dispatch = json!({
+        "type": "assistant",
+        "message": {"content": [{
+            "type": "tool_use", "id": "toolu_agent", "name": "Agent",
+            "input": {"subagent_type": "Explore", "description": "Find usages"},
+        }]},
+        "parent_tool_use_id": null,
+    });
+    let finished = json!({
+        "type": "user",
+        "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_agent", "content": "done"}
+        ]},
+        "parent_tool_use_id": null,
+    });
+    let inner_result = json!({
+        "type": "user",
+        "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "inner", "content": "x"}
+        ]},
+        "parent_tool_use_id": "toolu_agent",
+    });
+
+    for line in [
+        dispatch.to_string(),
+        subagent_line(&[("Bash", "ls"), ("Bash", "pwd")]),
+        inner_result.to_string(),
+        subagent_line(&[("Bash", "date")]),
+        finished.to_string(),
+    ] {
+        fake.session.on_line(&line).await;
+    }
+
+    let events: Vec<AgentEvent> = fake
+        .writer
+        .events_since(SESSION, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    let shape: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolCall { kind, title, .. } => Some(format!("call {kind} {title}")),
+            AgentEvent::SubagentProgress { steps, title, .. } => {
+                Some(format!("progress {steps} {title}"))
+            }
+            AgentEvent::ToolCallUpdate { id, status, .. } => {
+                Some(format!("update {id} {status:?}"))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            "call subagent Explore \u{b7} Find usages",
+            "progress 1 Bash: ls",
+            "progress 2 Bash: pwd",
+            "progress 3 Bash: date",
+            "update toolu_agent Some(Completed)",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn subagent_steps_restart_after_the_turn_closes() {
+    let mut fake = fake("idle").await;
+    fake.session.turns.start();
+    fake.session.on_line(&subagent_line(&[("Bash", "a")])).await;
+    fake.session.on_line(&subagent_line(&[("Bash", "b")])).await;
+    fake.session
+        .on_line(r#"{"type":"result","subtype":"success","is_error":false}"#)
+        .await;
+    assert!(fake.session.subagent_steps.is_empty());
+
+    fake.session.turns.start();
+    fake.session.on_line(&subagent_line(&[("Bash", "c")])).await;
+
+    assert_eq!(progress_steps(&fake).await, vec![1, 2, 1]);
+}
+
 #[tokio::test]
 async fn exit_between_turns_keeps_the_session_and_resumes_on_the_next_prompt() {
     let mut fake = fake("idle").await;
@@ -802,7 +920,9 @@ async fn prompt_after_an_unnoticed_exit_starts_a_new_process() {
     let mut fake = fake("unnoticed").await;
     let id = fake.session.id.clone();
 
-    fake.session.prompt("primeiro".to_owned(), false).await;
+    fake.session
+        .prompt("primeiro".to_owned(), Vec::new(), false)
+        .await;
     while fake.session.turns.in_turn() {
         fake.next_output().await;
     }
@@ -1025,4 +1145,27 @@ fn abort_reports_the_api_error_seen_in_the_turn() {
         turns.abort("gone".to_owned()),
         Some(Close::Failed("session limit".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn an_unreadable_image_never_starts_the_turn() {
+    let mut fake = fake("unnoticed").await;
+    let missing = fake.dir.join("sumiu.png");
+    assert!(fake.session.shared.try_acquire());
+
+    let attachment = Attachment {
+        path: missing.clone(),
+        media_type: "image/png".to_owned(),
+    };
+    fake.session
+        .prompt("veja".to_owned(), vec![attachment], false)
+        .await;
+
+    assert!(fake.session.claude.is_none());
+    assert!(!fake.session.turns.in_turn());
+    assert!(fake.launches().is_empty());
+    assert!(fake.session.shared.try_acquire());
+    let errors = fake.errors().await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains(&missing.display().to_string()));
 }

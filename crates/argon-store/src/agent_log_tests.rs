@@ -109,6 +109,47 @@ fn failed_batch_rolls_back_everything() {
 }
 
 #[test]
+fn replay_skips_rows_with_an_unknown_event_and_keeps_their_neighbours() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    let a = Event::Chunk("a".into());
+    let c = Event::Ended {
+        reason: "end_turn".into(),
+    };
+    store
+        .append_batch(&[SessionWrite {
+            session_id: "s1".into(),
+            events: vec![
+                (1, json(&a)),
+                (2, r#"{"FromTheFuture":{"x":1}}"#.into()),
+                (3, json(&c)),
+            ],
+            ..SessionWrite::default()
+        }])
+        .unwrap();
+    assert_eq!(
+        store.events_since::<Event>("s1", 0).unwrap(),
+        [(1, a.clone()), (3, c.clone())]
+    );
+    assert_eq!(store.events::<Event>("s1").unwrap(), [a, c]);
+    assert_eq!(store.last_event_seq("s1").unwrap(), 3);
+}
+
+#[test]
+fn replay_of_valid_rows_is_unchanged() {
+    let mut store = Store::open_in_memory().unwrap();
+    store.create_session(&new_session("s1")).unwrap();
+    let a = Event::Chunk("a".into());
+    let b = Event::Chunk("b".into());
+    store.append_event("s1", &a).unwrap();
+    store.append_event("s1", &b).unwrap();
+    assert_eq!(
+        store.events_since::<Event>("s1", 0).unwrap(),
+        [(1, a), (2, b)]
+    );
+}
+
+#[test]
 fn findings_are_saved_listed_and_change_state() {
     let mut store = Store::open_in_memory().unwrap();
     store.create_session(&new_session("s1")).unwrap();

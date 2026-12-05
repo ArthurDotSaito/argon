@@ -27,7 +27,11 @@ gpui_kit::actions!(
         SummarizePr,
         OpenProject,
         PlanWithAgent,
-        ToggleTheme
+        ToggleTheme,
+        ChatZoomIn,
+        ChatZoomOut,
+        ChatZoomReset,
+        ClosePeek
     ]
 );
 

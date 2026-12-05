@@ -137,7 +137,7 @@ impl Workspace {
         panel
     }
 
-    fn is_session_group(&self, node: NodeId, cx: &App) -> bool {
+    pub(super) fn is_session_group(&self, node: NodeId, cx: &App) -> bool {
         let area = self.dock_area.read(cx);
         let panels = self.center_panels(cx);
         let members = dock_items::group_panels(area, node);
@@ -150,7 +150,7 @@ impl Workspace {
             })
     }
 
-    fn first_non_session_group(&self, cx: &App) -> Option<NodeId> {
+    pub(super) fn first_non_session_group(&self, cx: &App) -> Option<NodeId> {
         let area = self.dock_area.read(cx);
         self.center_panels(cx)
             .iter()
@@ -241,7 +241,13 @@ impl Workspace {
                 cx.notify();
             }
             CenterPanelEvent::Focused => {
-                self.last_focused = Some(PanelId::from(panel.entity_id()));
+                let id = PanelId::from(panel.entity_id());
+                self.last_focused = Some(id);
+                if matches!(panel.read(cx).item(), CenterItem::AgentSession(_)) {
+                    self.last_session = Some(id);
+                    self.sync_chat_pill(cx);
+                    cx.notify();
+                }
                 let agents_active = match panel.read(cx).item() {
                     CenterItem::Agents => Some(true),
                     CenterItem::Inbox => Some(false),

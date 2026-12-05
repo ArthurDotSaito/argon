@@ -53,3 +53,10 @@ which = "8"
 dunce = "1"
 tauri-winrt-notification = "0.8"
 windows-sys = "0.61"
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "ico",
+    "png",
+    "pnm",
+    "tiff",
+] }

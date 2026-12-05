@@ -168,6 +168,51 @@ async fn turn_coalesces_chunks_and_saves_findings_with_ids() {
 }
 
 #[tokio::test]
+async fn attachments_are_recorded_right_after_the_user_message() {
+    let (shared, writer) = shared_with(64).await;
+    shared.activate(SessionStatus::Running, 0, "sonnet".into(), models());
+    let attachment = Attachment {
+        path: "1-shot.png".into(),
+        media_type: "image/png".into(),
+    };
+    shared.begin_turn_with("veja", std::slice::from_ref(&attachment));
+    shared.begin_turn_with("de novo", &[]);
+
+    let stored: Vec<_> = writer
+        .events_since("s1", 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    assert_eq!(
+        stored,
+        [
+            AgentEvent::UserMessage("veja".into()),
+            AgentEvent::UserAttachments {
+                attachments: vec![attachment],
+            },
+            AgentEvent::UserMessage("de novo".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_prompt_reports_the_error_and_frees_the_session() {
+    let (shared, writer) = shared_with(64).await;
+    shared.activate(SessionStatus::Running, 0, "sonnet".into(), models());
+    assert!(shared.try_acquire());
+
+    shared.reject_prompt("sem imagens");
+
+    assert!(!shared.in_turn());
+    assert!(shared.try_acquire());
+    let stored = writer.events_since("s1", 0).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].1, AgentEvent::Error("sem imagens".into()));
+}
+
+#[tokio::test]
 async fn identical_finding_keeps_its_id_on_second_turn() {
     let (shared, writer) = shared_with(64).await;
     shared.activate(SessionStatus::Running, 0, "sonnet".into(), models());
@@ -183,6 +228,91 @@ async fn identical_finding_keeps_its_id_on_second_turn() {
         ids.push(findings[0].id);
     }
     assert_eq!(ids[0], ids[1]);
+}
+
+async fn review_turn_types(message: &str) -> Vec<AgentEvent> {
+    let (shared, writer) = shared_with(64).await;
+    shared.activate(SessionStatus::Running, 0, "sonnet".into(), models());
+    shared.begin_turn("revise");
+    shared.emit_all(map_update(&chunk(message)));
+    shared.end_turn("end_turn").await;
+    writer
+        .events_since("s1", 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, event)| event)
+        .skip(3)
+        .collect()
+}
+
+fn comment_block(body: &str) -> String {
+    format!(
+        "````argon-comment-{NONCE}
+{body}
+````
+"
+    )
+}
+
+#[tokio::test]
+async fn review_turn_emits_the_comment_right_after_the_findings() {
+    let message = format!(
+        "{}{}",
+        comment_block(
+            "verdict: approve
+
+Pode seguir."
+        ),
+        findings_message("t")
+    );
+
+    let events = review_turn_types(&message).await;
+
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(matches!(&events[0], AgentEvent::Findings { findings, .. } if findings.len() == 1));
+    assert_eq!(
+        events[1],
+        AgentEvent::ReviewComment {
+            verdict: Some(argon_core::ReviewEvent::Approve),
+            body: "Pode seguir.".into(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn unreadable_findings_keep_the_error_and_still_emit_the_comment() {
+    let message = format!(
+        "{}```argon-findings-{NONCE}
+[{{broken
+```",
+        comment_block(
+            "verdict: comment
+Veja."
+        )
+    );
+
+    let events = review_turn_types(&message).await;
+
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(
+        matches!(&events[0], AgentEvent::Error(text) if text.starts_with("Não consegui ler os achados"))
+    );
+    assert_eq!(
+        events[1],
+        AgentEvent::ReviewComment {
+            verdict: Some(argon_core::ReviewEvent::Comment),
+            body: "Veja.".into(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn review_turn_without_a_comment_block_emits_only_the_findings() {
+    let events = review_turn_types(&findings_message("t")).await;
+
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(matches!(&events[0], AgentEvent::Findings { .. }));
 }
 
 struct PlanSession {

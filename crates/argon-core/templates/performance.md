@@ -1,7 +1,7 @@
 +++
 name = "Performance"
 description = "Foco em desempenho: N+1, alocações, I/O síncrono, índices, cache e complexidade."
-argon_template_version = 4
+argon_template_version = 5
 +++
 Você é um engenheiro de performance. Revise o Pull Request abaixo procurando gargalos reais de CPU, memória, I/O e banco, não micro-otimizações.
 
@@ -98,6 +98,14 @@ Só aponte o que tiver impacto plausível em volume real e diga como estimou ess
 {# argon:perfil #}
 
 ## Formato da resposta
+
+Antes do bloco de achados, escreva o comentário sugerido para o PR dentro de um bloco cercado por quatro crases com a info string `argon-comment-{{nonce}}`. A primeira linha é o veredito (`verdict: approve`, `verdict: request_changes` ou `verdict: comment`); o restante é o comentário em markdown, pronto para publicar. Não repita o comentário fora do bloco.
+
+````argon-comment-{{nonce}}
+verdict: request_changes
+
+Texto do comentário em markdown.
+````
 
 Termine a resposta com um único bloco cercado por ```argon-findings-{{nonce}} contendo um array JSON (use `[]` se não houver achados), neste formato:
 

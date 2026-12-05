@@ -23,7 +23,15 @@ pub enum DockPosition {
 impl DockPosition {
     pub const ALL: [Self; 3] = [Self::Left, Self::Bottom, Self::Right];
 
-    fn placement(self) -> DockPlacement {
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::Left => "Ctrl+B",
+            Self::Bottom => "Ctrl+J",
+            Self::Right => "Ctrl+Alt+B",
+        }
+    }
+
+    pub(super) fn placement(self) -> DockPlacement {
         match self {
             Self::Left => DockPlacement::Left,
             Self::Bottom => DockPlacement::Bottom,
@@ -31,7 +39,13 @@ impl DockPosition {
         }
     }
 
-    fn slot(self) -> DockSlot {
+    pub(super) fn of_placement(placement: DockPlacement) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|dock| dock.placement() == placement)
+    }
+
+    pub(super) fn slot(self) -> DockSlot {
         match self {
             Self::Left => DockSlot::Views,
             Self::Bottom => DockSlot::Log,
@@ -117,12 +131,15 @@ impl Workspace {
 
     pub(super) fn on_dock_event(
         &mut self,
-        _: Entity<DockArea>,
+        _: &Entity<DockArea>,
         event: &DockEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let DockEvent::LayoutChanged = event {
+            self.restore_aside(window, cx);
             self.watch_center_panels(cx);
+            self.sync_chat_pill(cx);
             self.schedule_save(cx);
             cx.notify();
         }

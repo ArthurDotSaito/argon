@@ -18,9 +18,11 @@ pub use registry::{
     override_applies_to, spec_fingerprint, spec_lists_models, support_for, warm_up_agents,
 };
 pub use session::{
-    AgentEvent, AgentSessionHandle, PendingPermission, PermissionOption, SavedFinding,
+    AgentEvent, AgentSessionHandle, Attachment, IMAGES_UNSUPPORTED, MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS, PendingPermission, PermissionOption, SUBAGENT_KIND, SavedFinding,
     SessionContext, SessionError, SessionHandle, SessionOptions, SessionWriter, Snapshot,
-    ToolStatus, new_session_id, resume_session, start_session, start_session_with,
+    ToolStatus, image_media_type, new_session_id, resume_session, start_session,
+    start_session_with, supports_images,
 };
 pub use usage::{AccountUsage, UsageSeverity, UsageWindow, account_usage};
 pub use worktree::{

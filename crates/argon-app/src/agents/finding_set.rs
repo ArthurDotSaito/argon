@@ -74,6 +74,10 @@ impl FindingSet {
             .filter_map(|entry| entry.finding.target.as_ref())
     }
 
+    pub fn entries(&self) -> impl Iterator<Item = (i64, &FindingEntry)> {
+        self.entries.iter().map(|(id, entry)| (*id, entry))
+    }
+
     pub fn get(&self, id: i64) -> Option<&FindingEntry> {
         self.entries.get(&id)
     }

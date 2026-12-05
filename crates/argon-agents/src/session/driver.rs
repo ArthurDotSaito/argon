@@ -9,10 +9,11 @@ use argon_core::{
 use argon_store::SessionStatus;
 use tokio::sync::{broadcast, watch};
 
+use super::attachment::Attachment;
 use super::events::{AgentEvent, PendingPermission, SavedFinding};
 use super::record::Recorder;
 use super::stderr::StderrTail;
-use super::turn::{TurnBuffer, TurnOutcome, finish_turn};
+use super::turn::{TurnBuffer, TurnOutcome, finish_review_comment, finish_turn};
 use super::writer::{Op, SessionWriter, SummaryRecord};
 use crate::registry::ModelInfo;
 use crate::util::lock;
@@ -328,11 +329,28 @@ impl Shared {
     }
 
     pub fn begin_turn(&self, text: &str) {
+        self.begin_turn_with(text, &[]);
+    }
+
+    pub fn begin_turn_with(&self, text: &str, attachments: &[Attachment]) {
         let mut state = self.lock();
         state.in_turn = true;
         state.buffer.take();
         self.emit_locked(&mut state, AgentEvent::UserMessage(text.to_owned()));
+        if !attachments.is_empty() {
+            self.emit_locked(
+                &mut state,
+                AgentEvent::UserAttachments {
+                    attachments: attachments.to_vec(),
+                },
+            );
+        }
         self.status_locked(&mut state, SessionStatus::Running);
+    }
+
+    pub fn reject_prompt(&self, message: impl Into<String>) {
+        self.emit(AgentEvent::Error(message.into()));
+        self.release();
     }
 
     pub(super) fn mark_output_recorded(&self) {
@@ -340,7 +358,7 @@ impl Shared {
     }
 
     pub async fn end_turn(&self, stop_reason: &str) {
-        let (outcome, output_recorded) = {
+        let (outcome, comment, output_recorded) = {
             let mut state = self.lock();
             self.cancel_pending_locked(&mut state);
             let text = state.buffer.take();
@@ -359,7 +377,9 @@ impl Shared {
                 &self.config.members,
                 self.config.kind,
             );
-            (outcome, state.output_recorded)
+            let comment =
+                finish_review_comment(&text, stop_reason, &self.config.nonce, self.config.kind);
+            (outcome, comment, state.output_recorded)
         };
         match outcome {
             TurnOutcome::NotFinished => {}
@@ -368,6 +388,12 @@ impl Shared {
             TurnOutcome::Findings(parsed) => self.save_findings(parsed).await,
             TurnOutcome::Plan(markdown) => self.record_plan(markdown).await,
             TurnOutcome::Summary(output) => self.record_summary(output).await,
+        }
+        if let Some(comment) = comment {
+            self.emit(AgentEvent::ReviewComment {
+                verdict: comment.verdict,
+                body: comment.body,
+            });
         }
         let mut state = self.lock();
         state.in_turn = false;

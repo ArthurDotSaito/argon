@@ -40,6 +40,7 @@ const PREVIOUS_VERSION_HASHES: [(&str, &[&str]); 5] = [
             "bd53ac457bafdf5151e463924e2afc8547ec4366c1569760f2d87ac33321fd33",
             "ce3136abc8d38a5ef118ae38151d5a6fbf910dbfa6dce6cb6abc35d141bb5615",
             "b6661d87f22d0fb71ff1ddd9e3d2b58c06909418e932d60af59d9d71a849fb43",
+            "bea17611f2a0295380abed78e8d26e896f592b85a2c1db845a4681d6078fec5a",
         ],
     ),
     (
@@ -50,6 +51,7 @@ const PREVIOUS_VERSION_HASHES: [(&str, &[&str]); 5] = [
             "38c669ab354baf1ea88bebc6fb2d9e4db767e0da6795297d3d900bff95b2193b",
             "02c0cdedc3e357355acc097b32b1a3ddee2f04ae787de1155c1d64e2a1ca8414",
             "76e2ca73da903b1f7e49e1cf9298f9ec4ade65c2613a5237f9447972fdb97b00",
+            "9df445ac5da732bcc3169db45d61fc71fb6b0a9e611f871c608306ba7cf4854b",
         ],
     ),
     (
@@ -60,6 +62,7 @@ const PREVIOUS_VERSION_HASHES: [(&str, &[&str]); 5] = [
             "33f5c35ae93f4f038331cc44c510742725246a0e226a02d8f0690b2b86a9873f",
             "74782eafa90f6c443baa3d0f5f555396fa3d2c67beafb2b95645927b5f434eec",
             "ab4218dc468032bdda44c1dffe24bc2ac7677e9458d4b31529f92cdc15192507",
+            "049db7b4c0a69ced8dc8c34e7544d3f73f960f459eb344796be4f159591d294b",
         ],
     ),
     ("plan-padrao", &[]),

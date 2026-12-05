@@ -1508,6 +1508,53 @@ fn turn_params_include_optional_model_and_effort() {
 }
 
 #[test]
+fn images_become_local_image_items_before_the_text() {
+    let attachments = [
+        Attachment {
+            path: PathBuf::from("a").join("1-shot.png"),
+            media_type: "image/png".to_owned(),
+        },
+        Attachment {
+            path: PathBuf::from("b.jpg"),
+            media_type: "image/jpeg".to_owned(),
+        },
+    ];
+
+    let params = with_images(turn_params("th_1", "veja", None, None), &attachments);
+
+    assert_eq!(
+        params,
+        json!({"threadId": "th_1", "input": [
+            {"type": "localImage", "path": PathBuf::from("a").join("1-shot.png")},
+            {"type": "localImage", "path": "b.jpg"},
+            {"type": "text", "text": "veja"},
+        ]})
+    );
+}
+
+#[test]
+fn images_without_text_send_no_empty_text_item() {
+    let attachments = [Attachment {
+        path: PathBuf::from("c.gif"),
+        media_type: "image/gif".to_owned(),
+    }];
+
+    let params = with_images(turn_params("th_1", "", None, None), &attachments);
+
+    assert_eq!(
+        params["input"],
+        json!([{"type": "localImage", "path": "c.gif"}])
+    );
+}
+
+#[test]
+fn no_images_leave_the_turn_params_untouched() {
+    let params = turn_params("th_1", "revise", Some("gpt-5"), None);
+
+    assert_eq!(with_images(params.clone(), &[]), params);
+}
+
+#[test]
 fn turn_mode_overrides_follow_permission_mode() {
     let base = || turn_params("th_1", "revise", None, None);
     for mode in [PermissionMode::Supervised, PermissionMode::AcceptEdits] {

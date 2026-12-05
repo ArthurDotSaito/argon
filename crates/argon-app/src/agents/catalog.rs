@@ -83,6 +83,20 @@ fn keeps_history_row(row: &SessionRow, members: &[PrKey], pr: &PrKey) -> bool {
     involves(&row.pr, members, pr) && row.kind != SessionKind::Plan && !row.is_archived()
 }
 
+fn belongs_to_subject(
+    pr: &PrKey,
+    kind: SessionKind,
+    archived: bool,
+    subject: &PrKey,
+    kinds: &[SessionKind],
+) -> bool {
+    pr == subject && kinds.contains(&kind) && !archived
+}
+
+fn newest_first(cards: &mut [SessionCard]) {
+    cards.sort_by_key(|card| std::cmp::Reverse(card.created_at));
+}
+
 pub(crate) fn chip_order(cards: &mut [SessionCard]) {
     cards.sort_by_key(|card| (!card.status.is_active(), std::cmp::Reverse(card.created_at)));
 }
@@ -224,6 +238,41 @@ impl SessionCatalog {
             cards.push(card);
         }
         chip_order(&mut cards);
+        cards
+    }
+
+    pub fn subject_sessions(
+        &self,
+        subject: &PrKey,
+        kinds: &[SessionKind],
+        now: DateTime<Utc>,
+        cx: &App,
+    ) -> Vec<SessionCard> {
+        let mut cards = Vec::new();
+        let mut live = HashSet::new();
+        for thread in self.sessions.read(cx).threads() {
+            let thread = thread.read(cx);
+            let info = thread.info();
+            live.insert(info.session_id.clone());
+            let archived = thread.card_status() == CardStatus::Archived;
+            if belongs_to_subject(&info.pr, info.kind, archived, subject, kinds) {
+                cards.push(SessionCard::from_thread(thread, now));
+            }
+        }
+        for history in &self.history {
+            let row = &history.row;
+            if !live.contains(&row.id)
+                && belongs_to_subject(&row.pr, row.kind, row.is_archived(), subject, kinds)
+            {
+                cards.push(SessionCard::from_row(
+                    row,
+                    history.counts,
+                    history.worktree_present,
+                    cx,
+                ));
+            }
+        }
+        newest_first(&mut cards);
         cards
     }
 
@@ -382,6 +431,7 @@ mod tests {
             agent: SharedString::default(),
             model: SharedString::default(),
             status,
+            running_subagents: 0,
             counts: SeverityCounts::default(),
             elapsed: SharedString::default(),
             created_at: at(hour),
@@ -435,6 +485,67 @@ mod tests {
         chip_order(&mut cards);
         let ids: Vec<_> = cards.iter().map(|card| card.id.as_str()).collect();
         assert_eq!(ids, ["awaiting", "running", "failed", "completed"]);
+    }
+
+    #[test]
+    fn subject_sessions_are_listed_newest_first() {
+        let mut cards = vec![
+            card("old", CardStatus::Running, 8),
+            card("new", CardStatus::Completed, 11),
+            card("mid", CardStatus::Failed, 9),
+        ];
+        newest_first(&mut cards);
+        let ids: Vec<_> = cards.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, ["new", "mid", "old"]);
+    }
+
+    #[test]
+    fn subject_owns_its_kinds_and_drops_archived_and_other_subjects() {
+        let pr = PrKey::new("github.com", "PR_1");
+        let other = PrKey::new("github.com", "PR_2");
+        let pr_kinds = [SessionKind::Review, SessionKind::Summary];
+        assert!(belongs_to_subject(
+            &pr,
+            SessionKind::Review,
+            false,
+            &pr,
+            &pr_kinds
+        ));
+        assert!(belongs_to_subject(
+            &pr,
+            SessionKind::Summary,
+            false,
+            &pr,
+            &pr_kinds
+        ));
+        assert!(!belongs_to_subject(
+            &pr,
+            SessionKind::Plan,
+            false,
+            &pr,
+            &pr_kinds
+        ));
+        assert!(!belongs_to_subject(
+            &pr,
+            SessionKind::Review,
+            true,
+            &pr,
+            &pr_kinds
+        ));
+        assert!(!belongs_to_subject(
+            &other,
+            SessionKind::Review,
+            false,
+            &pr,
+            &pr_kinds
+        ));
+        assert!(belongs_to_subject(
+            &pr,
+            SessionKind::Plan,
+            false,
+            &pr,
+            &[SessionKind::Plan]
+        ));
     }
 
     #[test]

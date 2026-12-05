@@ -137,9 +137,21 @@ impl Store {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|(seq, data)| Ok((seq, serde_json::from_str(&data)?)))
-            .collect()
+        Ok(rows
+            .into_iter()
+            .filter_map(|(seq, data)| match serde_json::from_str(&data) {
+                Ok(event) => Some((seq, event)),
+                Err(error) => {
+                    tracing::warn!(
+                        session = %id,
+                        seq,
+                        %error,
+                        "skipping agent event that could not be decoded"
+                    );
+                    None
+                }
+            })
+            .collect())
     }
 
     pub fn save_findings(&mut self, id: &str, findings: &[Finding]) -> Result<Vec<StoredFinding>> {

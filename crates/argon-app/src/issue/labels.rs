@@ -10,6 +10,7 @@ pub const TAB_LINKED_PRS: &str = "PRs vinculados";
 pub const TAB_SUB_ISSUES: &str = "Sub-issues";
 pub const LINKED_PRS_HELP: &str = "PRs que fecham esta issue quando entrarem.";
 pub const NO_LINKED_PRS: &str = "Nenhum PR vinculado ainda.";
+pub const NO_AGENT_SESSIONS: &str = "Nenhuma sessão de agente nesta issue.";
 
 pub const ASSIGN_TO_ME: &str = "Atribuir a mim";
 pub const CLOSE: &str = "Fechar";

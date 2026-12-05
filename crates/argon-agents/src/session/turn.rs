@@ -1,6 +1,6 @@
 use argon_core::{
-    FindingsParse, PrRef, ReviewMember, SessionKind, SummaryOutput, filter_findings,
-    parse_findings, parse_plan, parse_summary,
+    FindingsParse, PrRef, ReviewComment, ReviewMember, SessionKind, SummaryOutput, filter_findings,
+    parse_findings, parse_plan, parse_review_comment, parse_summary,
 };
 
 use super::events::AgentEvent;
@@ -65,6 +65,17 @@ pub fn finish_turn(
     }
 }
 
+pub fn finish_review_comment(
+    text: &str,
+    stop_reason: &str,
+    nonce: &str,
+    kind: SessionKind,
+) -> Option<ReviewComment> {
+    (stop_reason == END_TURN && kind == SessionKind::Review)
+        .then(|| parse_review_comment(text, nonce))
+        .flatten()
+}
+
 pub fn stop_reason_name(reason: &impl serde::Serialize) -> String {
     serde_json::to_value(reason)
         .ok()
@@ -74,7 +85,7 @@ pub fn stop_reason_name(reason: &impl serde::Serialize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use argon_core::{Severity, Side};
+    use argon_core::{ReviewEvent, Severity, Side};
 
     use super::*;
 
@@ -343,6 +354,110 @@ mod tests {
             ),
             TurnOutcome::NotFinished
         );
+    }
+
+    fn comment_block(body: &str) -> String {
+        format!(
+            "````argon-comment-{NONCE}
+{body}
+````
+
+"
+        )
+    }
+
+    fn review_turn(text: &str, stop_reason: &str) -> (TurnOutcome, Option<ReviewComment>) {
+        (
+            finish_turn(
+                text,
+                stop_reason,
+                NONCE,
+                &["src/a.rs".to_owned()],
+                &own_ref(),
+                &[],
+                SessionKind::Review,
+            ),
+            finish_review_comment(text, stop_reason, NONCE, SessionKind::Review),
+        )
+    }
+
+    #[test]
+    fn review_turn_yields_findings_and_the_comment() {
+        let json = r#"[{"severity":"high","file":"src/a.rs","line":3,"title":"Bug","body":"b"}]"#;
+        let text = chunked(&format!(
+            "{}{}",
+            comment_block(
+                "verdict: request_changes
+
+Corrija o bug."
+            ),
+            message(json)
+        ));
+
+        let (outcome, comment) = review_turn(&text, "end_turn");
+
+        assert_eq!(parsed(outcome).findings.len(), 1);
+        assert_eq!(
+            comment,
+            Some(ReviewComment {
+                verdict: Some(ReviewEvent::RequestChanges),
+                body: "Corrija o bug.".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn comment_without_a_findings_block_still_yields_the_comment() {
+        let text = comment_block(
+            "verdict: approve
+Tudo certo.",
+        );
+
+        let (outcome, comment) = review_turn(&text, "end_turn");
+
+        assert_eq!(parsed(outcome), FindingsParse::default());
+        assert_eq!(
+            comment.map(|comment| comment.verdict),
+            Some(Some(ReviewEvent::Approve))
+        );
+    }
+
+    #[test]
+    fn unreadable_findings_keep_the_error_and_the_comment() {
+        let text = format!(
+            "{}{}",
+            comment_block(
+                "verdict: comment
+Veja os pontos."
+            ),
+            message("[{broken")
+        );
+
+        let (outcome, comment) = review_turn(&text, "end_turn");
+
+        assert!(matches!(outcome, TurnOutcome::Unreadable(_)));
+        assert_eq!(comment.unwrap().body, "Veja os pontos.");
+    }
+
+    #[test]
+    fn review_turn_without_a_comment_block_yields_no_comment() {
+        let (outcome, comment) = review_turn(&message("[]"), "end_turn");
+
+        assert_eq!(parsed(outcome), FindingsParse::default());
+        assert_eq!(comment, None);
+    }
+
+    #[test]
+    fn comment_is_read_only_for_finished_review_turns() {
+        let text = comment_block(
+            "verdict: approve
+Ok.",
+        );
+
+        assert_eq!(review_turn(&text, "cancelled").1, None);
+        for kind in [SessionKind::Plan, SessionKind::Summary] {
+            assert_eq!(finish_review_comment(&text, "end_turn", NONCE, kind), None);
+        }
     }
 
     #[test]

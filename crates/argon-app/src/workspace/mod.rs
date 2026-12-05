@@ -1,6 +1,8 @@
 mod agents;
 mod docks;
+mod hosted;
 mod palette_slot;
+mod session_spot;
 mod tabs;
 
 use std::collections::HashMap;
@@ -9,17 +11,20 @@ use chrono::Utc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::dock::{DockArea, DockSkin, PanelId, PanelStyle};
 use gpui_kit::{
-    Context, Entity, EntityId, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window, div, px,
 };
 
 pub use self::agents::{SessionPlacement, subject_item};
 pub use self::docks::DockPosition;
 use self::palette_slot::PaletteSlot;
 use crate::actions::{CheckForUpdates, GoToAgents, GoToView, OpenSettings, StartReview, SyncNow};
-use crate::agents::{AgentSessions, SessionFilter};
+use crate::agents::chat_layout::ChatPosition;
+use crate::agents::{AgentSessions, ChatPillView, SessionFilter, SessionTab};
 use crate::bottom;
 use crate::center::{CenterContentFactory, CenterItem};
+use crate::config_watch;
 use crate::inbox::{InboxEvent, InboxModel, InboxView};
 use crate::keymap::WORKSPACE_CONTEXT;
 use crate::layout_store::{LAYOUT_VERSION, LayoutSaver};
@@ -40,6 +45,10 @@ pub struct Workspace {
     layout_saver: LayoutSaver,
     center_subscriptions: HashMap<EntityId, Subscription>,
     last_focused: Option<PanelId>,
+    last_session: Option<PanelId>,
+    chat_position: ChatPosition,
+    chat_pill: Entity<ChatPillView>,
+    aside_owed: bool,
     sync_status: Entity<SyncStatus>,
     inbox: Entity<InboxModel>,
     palette: Option<PaletteSlot>,
@@ -60,12 +69,15 @@ impl Workspace {
         skin.set_panel_style(PanelStyle::TabBar, cx);
         skin.set_toggle_button_visible(false, cx);
         skin.set_close_button_visible(true, cx);
-        let dock_subscription = cx.subscribe(&dock_area, Self::on_dock_event);
+        let dock_subscription = cx.subscribe_in(&dock_area, window, Self::on_dock_event);
         let sync_subscription = cx.observe(&sync_status, |_, _, cx| cx.notify());
         let inbox_observation = cx.observe(&inbox, |_, _, cx| cx.notify());
         let update_observation = cx.observe(&update::entity(cx), |_, _, cx| cx.notify());
         let inbox_subscription = cx.subscribe_in(&inbox, window, Self::on_inbox_event);
         let job_log_subscription = cx.subscribe_in(&job_log, window, Self::on_job_log_event);
+        let config_subscription =
+            cx.subscribe_in(&config_watch::entity(cx), window, Self::on_config_changed);
+        let chat_position = ChatPosition::of(&config_watch::current(cx).chat);
 
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -84,6 +96,10 @@ impl Workspace {
             layout_saver: LayoutSaver::default(),
             center_subscriptions: HashMap::new(),
             last_focused: None,
+            last_session: None,
+            chat_position,
+            chat_pill: cx.new(|_| ChatPillView::default()),
+            aside_owed: false,
             sync_status,
             inbox,
             palette: None,
@@ -94,6 +110,7 @@ impl Workspace {
                 update_observation,
                 inbox_subscription,
                 job_log_subscription,
+                config_subscription,
             ],
         };
         Self::register_global(cx);
@@ -109,6 +126,7 @@ impl Workspace {
             this.open_item(CenterItem::Inbox, false, window, cx);
         }
         this.watch_center_panels(cx);
+        this.sync_chat_pill(cx);
         match this.active_center_panel(window, cx) {
             Some(panel) => panel.read(cx).focus_handle(cx).focus(window, cx),
             None => this.focus_handle.focus(window, cx),
@@ -179,6 +197,19 @@ impl Workspace {
         self.show_about(window, cx);
     }
 
+    pub(super) fn sync_chat_pill(&mut self, cx: &mut Context<Self>) {
+        let target = self.docked_chat(cx).and_then(|(panel, dock)| {
+            let tab = panel
+                .read(cx)
+                .view()
+                .clone()
+                .downcast::<SessionTab>()
+                .ok()?;
+            Some((tab, dock))
+        });
+        self.chat_pill.update(cx, |pill, cx| pill.track(target, cx));
+    }
+
     fn on_inbox_event(
         &mut self,
         _: &Entity<InboxModel>,
@@ -206,8 +237,10 @@ impl Render for Workspace {
             .map(|sessions| sessions.read(cx).activity(cx))
             .unwrap_or_default();
         let update_label = update::entity(cx).read(cx).status_bar_label();
+        let chat_pill = self.docked_chat(cx).map(|_| self.chat_pill.clone());
         let status_bar =
-            WorkspaceStatusBar::new(cx.weak_entity(), docks, needs_you, agents, update_label);
+            WorkspaceStatusBar::new(cx.weak_entity(), docks, needs_you, agents, update_label)
+                .chat_pill(chat_pill);
         let sync_status = self.sync_status.read(cx);
         let account = sync_status
             .login

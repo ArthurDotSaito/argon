@@ -1,4 +1,4 @@
-use argon_agents::SessionError;
+use argon_agents::{AgentSessionHandle, Attachment, SessionError};
 use argon_core::{PermissionMode, PrKey, PrRef, SessionKind};
 use argon_store::FindingState;
 use gpui_kit::component::WindowExt as _;
@@ -66,11 +66,22 @@ impl ThreadModel {
         self.notify_activity(before, cx);
     }
 
-    pub fn send(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+    pub fn supports_images(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_some_and(AgentSessionHandle::supports_images)
+    }
+
+    pub fn send(
+        &mut self,
+        text: String,
+        attachments: Vec<Attachment>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(handle) = self.handle.clone() else {
             return false;
         };
-        match handle.prompt(text) {
+        match handle.prompt_with(text, attachments) {
             Ok(()) => {
                 self.action_error = None;
                 cx.notify();

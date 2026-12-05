@@ -1,6 +1,7 @@
 mod acp;
 mod acp_mode;
 mod acp_permissions;
+mod attachment;
 mod bootstrap;
 mod driver;
 mod events;
@@ -25,10 +26,17 @@ use crate::Transport;
 use crate::registry::AgentSpec;
 
 pub(crate) use acp::{Started, start as start_agent, start_tracked, terminate};
+pub use attachment::{
+    Attachment, IMAGES_UNSUPPORTED, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, image_media_type,
+    supports_images,
+};
+pub(crate) use attachment::{EncodedImage, encode_images};
 pub(crate) use bootstrap::{DriverFuture, DriverRun, Ready};
 pub(crate) use driver::Shared;
 pub use driver::Snapshot;
-pub use events::{AgentEvent, PendingPermission, PermissionOption, SavedFinding, ToolStatus};
+pub use events::{
+    AgentEvent, PendingPermission, PermissionOption, SUBAGENT_KIND, SavedFinding, ToolStatus,
+};
 pub(crate) use failure::{STDERR_LINES, explain_failure, with_stderr};
 #[cfg(test)]
 pub(crate) use permissions::prompt_title;
@@ -40,7 +48,7 @@ pub use permissions::{
     PermissionAsk, PermissionDecision, PermissionPrompt, decide as decide_permission,
 };
 pub(crate) use stderr::StderrTail;
-pub use turn::{TurnOutcome, finish_turn};
+pub use turn::{TurnOutcome, finish_review_comment, finish_turn};
 pub use writer::SessionWriter;
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
@@ -162,7 +170,10 @@ pub fn new_session_id() -> Result<String> {
 
 #[derive(Debug)]
 pub(crate) enum Command {
-    Prompt(String),
+    Prompt {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     Cancel,
     SetModel {
         model: String,
@@ -180,6 +191,7 @@ pub struct AgentSessionHandle {
     shared: Arc<driver::Shared>,
     commands: mpsc::UnboundedSender<Command>,
     done: watch::Receiver<bool>,
+    images: bool,
 }
 
 fn event_stream(
@@ -209,12 +221,23 @@ impl AgentSessionHandle {
         self.shared.kind()
     }
 
+    pub fn supports_images(&self) -> bool {
+        self.images
+    }
+
     pub fn prompt(&self, text: impl Into<String>) -> Result<()> {
+        self.prompt_with(text, Vec::new())
+    }
+
+    pub fn prompt_with(&self, text: impl Into<String>, attachments: Vec<Attachment>) -> Result<()> {
         if !self.shared.try_acquire() {
             return Err(SessionError::Busy);
         }
-        self.send(Command::Prompt(text.into()))
-            .inspect_err(|_| self.shared.release())
+        self.send(Command::Prompt {
+            text: text.into(),
+            attachments,
+        })
+        .inspect_err(|_| self.shared.release())
     }
 
     pub fn cancel(&self) -> Result<()> {

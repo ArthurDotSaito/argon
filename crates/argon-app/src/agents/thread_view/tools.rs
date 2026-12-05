@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use argon_agents::ToolStatus;
+use argon_agents::{SUBAGENT_KIND, ToolStatus};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
@@ -11,8 +11,10 @@ use gpui_kit::{
 };
 
 use super::{RADIUS, ThreadView};
+use crate::agents::chat_style::ChatStyle;
 use crate::agents::panel_labels as labels;
 use crate::agents::thread_model::is_in_related;
+use crate::agents::tool_title::display_title;
 use crate::agents::transcript::{Item, ThoughtItem, ToolItem};
 use crate::theme::density;
 
@@ -34,6 +36,7 @@ fn kind_icon(kind: &str) -> IconName {
         "execute" => IconName::Terminal,
         "think" => IconName::Brain,
         "fetch" => IconName::Globe,
+        SUBAGENT_KIND => IconName::Bot,
         _ => IconName::Wrench,
     }
 }
@@ -61,7 +64,7 @@ fn status_icon(status: ToolStatus, cx: &App) -> AnyElement {
     }
 }
 
-fn clipped(output: &str) -> String {
+pub(super) fn clipped(output: &str) -> String {
     match output.char_indices().nth(OUTPUT_LIMIT) {
         Some((cut, _)) => format!("{}\n…", &output[..cut]),
         None => output.to_owned(),
@@ -78,11 +81,11 @@ pub(super) struct ToolLine {
     related: bool,
 }
 
-fn output_key(id: &str) -> SharedString {
+pub(super) fn output_key(id: &str) -> SharedString {
     format!("out:{id}").into()
 }
 
-fn link(id: SharedString, text: &'static str, cx: &App) -> Stateful<Div> {
+pub(super) fn link(id: SharedString, text: &'static str, cx: &App) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -90,6 +93,19 @@ fn link(id: SharedString, text: &'static str, cx: &App) -> Stateful<Div> {
         .text_color(cx.theme().link)
         .cursor_pointer()
         .child(text)
+}
+
+pub(super) fn output_block(id: &str, output: String, style: &ChatStyle, cx: &App) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("tool-output-{id}")))
+        .max_h_64()
+        .overflow_y_scroll()
+        .px(px(TOOL_PADDING_X))
+        .py_1p5()
+        .bg(cx.theme().secondary)
+        .text_xs()
+        .font_family(style.mono_font_family.clone())
+        .child(output)
 }
 
 impl ThreadView {
@@ -144,21 +160,28 @@ impl ThreadView {
     }
 
     pub(super) fn tool_lines(&self, items: &[Item], cx: &App) -> Vec<ToolLine> {
-        let roots = self.model.read(cx).read_roots();
+        let model = self.model.read(cx);
+        let roots = model.read_roots();
+        let worktree = model.info().worktree.clone();
         items
             .iter()
             .filter_map(|item| match item {
-                Item::Tool(tool) => Some(self.tool_line_data(tool, &roots)),
+                Item::Tool(tool) => Some(self.tool_line_data(tool, &roots, worktree.as_deref())),
                 _ => None,
             })
             .collect()
     }
 
-    fn tool_line_data(&self, tool: &ToolItem, roots: &[PathBuf]) -> ToolLine {
+    fn tool_line_data(
+        &self,
+        tool: &ToolItem,
+        roots: &[PathBuf],
+        worktree: Option<&Path>,
+    ) -> ToolLine {
         let expanded = self.is_expanded(&output_key(&tool.id));
         ToolLine {
             id: tool.id.clone(),
-            title: tool.title.clone(),
+            title: display_title(&tool.title, worktree, cfg!(windows)),
             kind: tool.kind.clone(),
             status: tool.status,
             has_output: tool.output.is_some(),
@@ -216,18 +239,9 @@ impl ThreadView {
         });
         let divider = theme.border.opacity(DIVIDER_OPACITY);
         let output = tool.output.map(|output| {
-            div()
-                .id(SharedString::from(format!("tool-output-{}", tool.id)))
-                .max_h_64()
-                .overflow_y_scroll()
-                .px(px(TOOL_PADDING_X))
-                .py_1p5()
+            output_block(&tool.id, output, &self.chat_style, cx)
                 .border_t_1()
                 .border_color(divider)
-                .bg(theme.secondary)
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .child(output)
         });
         v_flex()
             .when(!first, |this| this.border_t_1().border_color(divider))
@@ -256,7 +270,7 @@ impl ThreadView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(theme.mono_font_family.clone())
+                            .font_family(self.chat_style.mono_font_family.clone())
                             .child(tool.title),
                     )
                     .children(related_tag)

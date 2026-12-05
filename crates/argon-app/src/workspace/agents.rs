@@ -1,18 +1,15 @@
-use argon_core::{PrKey, RepoKey, SessionKind, Side};
-use gpui_kit::component::Placement;
-use gpui_kit::component::dock::{InsertTarget, PanelId};
-use gpui_kit::{App, Context, Entity, Focusable as _, Global, WeakEntity, Window, px};
+use argon_core::{PrKey, RepoKey, ReviewEvent, SessionKind, Side};
+use gpui_kit::{App, Context, Entity, EntityId, Focusable as _, Global, WeakEntity, Window};
 
 use super::Workspace;
 use crate::actions::{OpenProject, PlanWithAgent, ReviewWithAi, SummarizePr};
+use crate::agents::chat_layout::SessionSpot;
 use crate::agents::{AgentSessions, AgentsEvent, SessionCatalog, SessionFilter};
 use crate::center::CenterItem;
-use crate::dock_items;
 use crate::issue::IssueView;
 use crate::pr::PrView;
+use crate::review::OnCommentApplied;
 use crate::services::AppServices;
-
-const SESSION_SPLIT_WIDTH: f32 = 420.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionPlacement {
@@ -25,6 +22,10 @@ pub fn subject_item(key: PrKey, kind: SessionKind) -> CenterItem {
         SessionKind::Review | SessionKind::Summary => CenterItem::Pr(key),
         SessionKind::Plan => CenterItem::Issue(key),
     }
+}
+
+fn opens_subject(spot: SessionSpot) -> bool {
+    spot != SessionSpot::Focus
 }
 
 struct WorkspaceHandle(WeakEntity<Workspace>);
@@ -42,7 +43,7 @@ impl Workspace {
         cx.set_global(WorkspaceHandle(weak));
     }
 
-    fn pr_view(&self, pr: &PrKey, cx: &App) -> Option<Entity<PrView>> {
+    pub(super) fn pr_view(&self, pr: &PrKey, cx: &App) -> Option<Entity<PrView>> {
         let item = CenterItem::Pr(pr.clone());
         self.center_panels(cx)
             .into_iter()
@@ -92,6 +93,23 @@ impl Workspace {
         self.open_item(CenterItem::Pr(pr.clone()), false, window, cx);
         if let Some(view) = self.pr_view(&pr, cx) {
             view.update(cx, |view, cx| view.open_ai_review(window, cx));
+        }
+    }
+
+    pub fn use_review_comment(
+        &mut self,
+        pr: PrKey,
+        body: String,
+        verdict: Option<ReviewEvent>,
+        on_applied: OnCommentApplied,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_item(CenterItem::Pr(pr.clone()), false, window, cx);
+        if let Some(view) = self.pr_view(&pr, cx) {
+            view.update(cx, |view, cx| {
+                view.use_review_comment(body, verdict, on_applied, window, cx)
+            });
         }
     }
 
@@ -158,7 +176,11 @@ impl Workspace {
         self.open_item(CenterItem::Agents, false, window, cx);
     }
 
-    pub fn is_session_open(&self, session_id: &str, cx: &App) -> bool {
+    pub fn is_session_open(&self, session_id: &str, except: Option<EntityId>, cx: &App) -> bool {
+        self.has_session_panel(session_id, cx) || self.hosts_session(session_id, except, cx)
+    }
+
+    pub fn has_session_panel(&self, session_id: &str, cx: &App) -> bool {
         self.center_panels(cx).iter().any(|panel| {
             matches!(panel.read(cx).item(), CenterItem::AgentSession(id) if id == session_id)
         })
@@ -190,74 +212,36 @@ impl Workspace {
         self.open_session_for(session_id, Some(subject), window, cx);
     }
 
-    fn open_session_for(
+    pub(super) fn open_session_for(
         &mut self,
         session_id: String,
         beside: Option<CenterItem>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(subject) = self.hosted_subject(&session_id, beside.as_ref(), cx) {
+            self.host_session(session_id, subject, window, cx);
+            return;
+        }
         let item = CenterItem::AgentSession(session_id);
         let already_open = self
             .center_panels(cx)
             .iter()
             .any(|panel| panel.read(cx).item() == &item);
-        let Some(subject) = beside.filter(|_| !already_open) else {
-            self.open_item(item, false, window, cx);
+        let docked = matches!(self.session_spot(), SessionSpot::Dock(_));
+        if already_open || (beside.is_none() && !docked) {
+            self.open_item(item.clone(), false, window, cx);
+            self.reveal_session_dock(&item, window, cx);
             return;
-        };
-        self.open_item(subject.clone(), false, window, cx);
-        let area = self.dock_area.read(cx);
-        let subject_node = self
-            .center_panels(cx)
-            .iter()
-            .find(|panel| panel.read(cx).item() == &subject)
-            .and_then(|panel| dock_items::locate(area, PanelId::from(panel.entity_id())))
-            .map(|(_, node)| node);
-        let session_ids: Vec<PanelId> = self
-            .center_panels(cx)
-            .iter()
-            .filter(|panel| matches!(panel.read(cx).item(), CenterItem::AgentSession(_)))
-            .map(|panel| PanelId::from(panel.entity_id()))
-            .collect();
-        let sibling_group = session_ids
-            .iter()
-            .filter_map(|id| dock_items::locate(area, *id))
-            .map(|(_, node)| node)
-            .find(|node| {
-                Some(*node) != subject_node
-                    && dock_items::group_panels(area, *node)
-                        .iter()
-                        .all(|id| session_ids.contains(id))
-            });
-        let subject_panel = self
-            .center_panels(cx)
-            .iter()
-            .find(|panel| panel.read(cx).item() == &subject)
-            .map(|panel| PanelId::from(panel.entity_id()));
-        let panel = self.add_center_panel(item, false, window, cx);
-        let id = PanelId::from(panel.entity_id());
-        let target = match (sibling_group, subject_node) {
-            (Some(node), _) => Some(InsertTarget::Tabs {
-                node,
-                ix: None,
-                activate: true,
-            }),
-            (None, Some(node)) => Some(InsertTarget::Split {
-                node,
-                placement: Placement::Right,
-                size: Some(px(SESSION_SPLIT_WIDTH)),
-            }),
-            (None, None) => None,
-        };
-        if let Some(target) = target {
-            self.dock_area.update(cx, |area, cx| {
-                area.move_panel(id, target, window, cx);
-                if let Some(subject_panel) = subject_panel {
-                    area.select_panel(subject_panel, window, cx);
-                }
-            });
         }
+        if let Some(subject) = beside
+            .as_ref()
+            .filter(|_| opens_subject(self.session_spot()))
+        {
+            self.open_item(subject.clone(), false, window, cx);
+        }
+        let panel = self.add_center_panel(item, false, window, cx);
+        self.place_new_session(&panel, beside.as_ref(), window, cx);
         self.reveal_center_panel(&panel, window, cx);
         panel.read(cx).focus_handle(cx).focus(window, cx);
         window.refresh();
@@ -364,6 +348,26 @@ impl Workspace {
         {
             let beside = subject_item(pr.clone(), *kind);
             self.open_session_for(session_id.clone(), Some(beside), window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::DockPosition;
+
+    #[test]
+    fn focus_opens_the_session_without_its_subject() {
+        assert!(!opens_subject(SessionSpot::Focus));
+        for spot in [
+            SessionSpot::SplitRight,
+            SessionSpot::SplitBottom,
+            SessionSpot::CenterTab,
+            SessionSpot::Dock(DockPosition::Right),
+            SessionSpot::Hosted,
+        ] {
+            assert!(opens_subject(spot));
         }
     }
 }

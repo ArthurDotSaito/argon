@@ -8,7 +8,7 @@ mod summary;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use argon_core::{PanelState, PrKey, PullRequest, Reason, RepoKey, Side};
+use argon_core::{ChatLayout, PanelState, PrKey, PullRequest, Reason, RepoKey, ReviewEvent, Side};
 use argon_github::{MergeMethod, PrDetail};
 use argon_store::PrSummary;
 use chrono::{DateTime, Utc};
@@ -29,12 +29,14 @@ use super::labels;
 use super::properties;
 use super::related::{RelatedEvent, RelatedPrs, RelatedState, related_chip};
 use super::session_chips::session_chips;
-use crate::agents::SessionCatalog;
+use crate::agents::chat_layout::{self, current_layout};
+use crate::agents::{PR_KINDS, SessionCatalog, SubjectAgent, SubjectAgentEvent};
 use crate::config_watch::{self, ConfigChanged};
 use crate::inbox::InboxModel;
 use crate::keymap::PR_VIEW_CONTEXT;
 use crate::review::{
-    DraftsBus, DraftsChanged, ProjectsChanged, ReviewScope, ReviewTab, ReviewTabEvent,
+    DraftsBus, DraftsChanged, OnCommentApplied, ProjectsChanged, ReviewScope, ReviewTab,
+    ReviewTabEvent,
 };
 use crate::services::{AppServices, Services};
 use crate::workspace::Workspace;
@@ -50,15 +52,21 @@ pub enum PrTab {
     Commits,
     Actions,
     Review,
+    Agent,
 }
 
 impl PrTab {
-    pub const ALL: [Self; 4] = [
+    const BASE: [Self; 4] = [
         Self::Conversation,
         Self::Commits,
         Self::Actions,
         Self::Review,
     ];
+
+    pub fn visible(layout: ChatLayout) -> Vec<Self> {
+        let agent = (layout == ChatLayout::PrTab).then_some(Self::Agent);
+        Self::BASE.into_iter().chain(agent).collect()
+    }
 
     fn title(self) -> &'static str {
         match self {
@@ -66,6 +74,7 @@ impl PrTab {
             Self::Commits => labels::TAB_COMMITS,
             Self::Actions => labels::TAB_CHECKS,
             Self::Review => labels::TAB_FILES,
+            Self::Agent => labels::TAB_AGENT,
         }
     }
 
@@ -75,7 +84,16 @@ impl PrTab {
             Self::Commits => IconName::GitCommitHorizontal,
             Self::Actions => IconName::Play,
             Self::Review => IconName::FileDiff,
+            Self::Agent => IconName::Bot,
         }
+    }
+}
+
+fn visible_tab(tab: PrTab, layout: ChatLayout) -> PrTab {
+    if PrTab::visible(layout).contains(&tab) {
+        tab
+    } else {
+        PrTab::Conversation
     }
 }
 
@@ -118,6 +136,8 @@ pub struct PrView {
     commits: Entity<CommitsTab>,
     actions: Entity<ActionsTab>,
     review: Entity<ReviewTab>,
+    agent: Entity<SubjectAgent>,
+    review_finish_open: bool,
     focus_handle: FocusHandle,
     pending_ai_review: bool,
     pending_summarize: bool,
@@ -151,6 +171,7 @@ impl PrView {
         let commits = cx.new(|cx| CommitsTab::new(window, cx));
         let actions = cx.new(|cx| ActionsTab::new(window, cx));
         let review = cx.new(|cx| ReviewTab::new(window, cx));
+        let agent = cx.new(|cx| SubjectAgent::new(key.clone(), &PR_KINDS, cx));
         let drafts = DraftsBus::global(cx);
         let mut subscriptions = vec![
             cx.subscribe_in(
@@ -201,7 +222,15 @@ impl PrView {
                 this.sync_checks(cx);
                 cx.notify();
             }),
-            cx.observe(&review, |_, _, cx| cx.notify()),
+            cx.observe(&review, |this, _, cx| {
+                this.sync_review_finish(cx);
+                cx.notify();
+            }),
+            cx.observe(&agent, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&agent, window, |this, _, event, window, cx| match event {
+                SubjectAgentEvent::Expanded => this.close_review_finish(cx),
+                SubjectAgentEvent::Collapsed => this.focus_handle.focus(window, cx),
+            }),
             cx.subscribe(&review, |this, _, event, cx| match event {
                 ReviewTabEvent::ShowAll => this.set_review_scope(ReviewScope::All, cx),
                 ReviewTabEvent::Reload => {
@@ -225,6 +254,7 @@ impl PrView {
                         this.panel = event.0.appearance.pr_panel;
                         cx.notify();
                     }
+                    this.apply_layout(chat_layout::effective(&event.0.chat), cx);
                 },
             ),
         ];
@@ -259,6 +289,8 @@ impl PrView {
             commits,
             actions,
             review,
+            agent,
+            review_finish_open: false,
             focus_handle: cx.focus_handle(),
             pending_ai_review: false,
             pending_summarize: false,
@@ -277,6 +309,9 @@ impl PrView {
 
     pub fn set_tab(&mut self, tab: PrTab, cx: &mut Context<Self>) {
         if self.tab != tab {
+            if self.tab == PrTab::Agent {
+                self.agent.update(cx, |agent, cx| agent.conceal(cx));
+            }
             self.tab = tab;
             self.actions.update(cx, |actions, cx| {
                 actions.set_active(tab == PrTab::Actions, cx)
@@ -285,6 +320,105 @@ impl PrView {
                 .update(cx, |review, cx| review.set_active(tab == PrTab::Review, cx));
             cx.notify();
         }
+    }
+
+    fn select_tab(&mut self, tab: PrTab, window: &mut Window, cx: &mut Context<Self>) {
+        let leaving_agent = self.tab == PrTab::Agent && tab != PrTab::Agent;
+        self.set_tab(tab, cx);
+        if tab == PrTab::Agent {
+            self.agent
+                .update(cx, |agent, cx| agent.focus_chat(window, cx));
+        } else if leaving_agent {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+
+    pub(super) fn visible_tab(&self, cx: &App) -> PrTab {
+        visible_tab(self.tab, current_layout(cx))
+    }
+
+    pub fn show_session(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_session(session_id, true, window, cx);
+    }
+
+    pub fn reveal_session(
+        &mut self,
+        session_id: &str,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drawer = current_layout(cx) == ChatLayout::Drawer;
+        if drawer {
+            self.close_review_finish(cx);
+        } else {
+            self.set_tab(PrTab::Agent, cx);
+        }
+        self.agent.update(cx, |agent, cx| {
+            agent.select(session_id, cx);
+            if drawer {
+                agent.open_drawer(cx);
+            }
+            if focus {
+                agent.focus_chat(window, cx);
+            }
+        });
+    }
+
+    pub fn release_session(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let released = self.agent.update(cx, |agent, cx| agent.release(cx));
+        self.leave_agent_tab(cx);
+        released
+    }
+
+    fn leave_agent_tab(&mut self, cx: &mut Context<Self>) {
+        if self.tab == PrTab::Agent {
+            self.tab = PrTab::Conversation;
+            cx.notify();
+        }
+    }
+
+    fn apply_layout(&mut self, layout: ChatLayout, cx: &mut Context<Self>) {
+        let active = self.agent.read(cx).is_active();
+        self.agent
+            .update(cx, |agent, cx| agent.set_layout(layout, cx));
+        match layout {
+            ChatLayout::PrTab => {
+                if active {
+                    self.set_tab(PrTab::Agent, cx);
+                }
+            }
+            ChatLayout::Drawer => {
+                self.leave_agent_tab(cx);
+                if active {
+                    self.close_review_finish(cx);
+                    self.agent.update(cx, |agent, cx| agent.open_drawer(cx));
+                }
+            }
+            ChatLayout::Side | ChatLayout::Dock | ChatLayout::Focus => {
+                self.leave_agent_tab(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn is_showing_session(&self, session_id: &str, cx: &App) -> bool {
+        self.agent.read(cx).is_showing(session_id)
+    }
+
+    fn sync_review_finish(&mut self, cx: &mut Context<Self>) {
+        let open = self.review.read(cx).is_finish_open();
+        if open && !self.review_finish_open {
+            self.agent.update(cx, |agent, cx| agent.collapse(cx));
+        }
+        self.review_finish_open = open;
+    }
+
+    fn close_review_finish(&mut self, cx: &mut Context<Self>) {
+        if self.review.read(cx).is_finish_open() {
+            self.review.update(cx, |review, cx| review.close_finish(cx));
+        }
+        self.review_finish_open = false;
     }
 
     pub fn show_related(&mut self, cx: &mut Context<Self>) {
@@ -329,6 +463,24 @@ impl PrView {
             .update(cx, |review, cx| review.open_finish(window, cx));
     }
 
+    pub fn use_review_comment(
+        &mut self,
+        body: String,
+        verdict: Option<ReviewEvent>,
+        on_applied: OnCommentApplied,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.detail.is_none() && matches!(self.load, Load::Failed(_)) {
+            window.push_notification(Notification::warning(labels::REVIEW_UNAVAILABLE), cx);
+            return;
+        }
+        self.set_review_scope(ReviewScope::All, cx);
+        self.review.update(cx, |review, cx| {
+            review.use_comment(body, verdict, on_applied, window, cx)
+        });
+    }
+
     pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         let next = self.panel.toggled();
         config_watch::update(cx, |config| config.appearance.pr_panel = next);
@@ -356,8 +508,12 @@ impl PrView {
     }
 }
 
+fn hides_panel(tab: PrTab) -> bool {
+    matches!(tab, PrTab::Review | PrTab::Agent)
+}
+
 fn shows_panel(detail_loaded: bool, tab: PrTab, panel: PanelState) -> bool {
-    detail_loaded && tab != PrTab::Review && panel == PanelState::Open
+    detail_loaded && !hides_panel(tab) && panel == PanelState::Open
 }
 
 fn app_services(cx: &App) -> Option<Services> {
@@ -389,7 +545,9 @@ impl Render for PrView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_pending_ai_review(window, cx);
         self.settle_pending_summarize(window, cx);
-        if self.tab == PrTab::Conversation {
+        let layout = current_layout(cx);
+        let tab = self.visible_tab(cx);
+        if tab == PrTab::Conversation {
             self.actions
                 .update(cx, |actions, _| actions.mark_overview_visible());
         }
@@ -400,8 +558,8 @@ impl Render for PrView {
             .as_ref()
             .map(|detail| &detail.pr)
             .or(store_pr.as_deref());
-        let panel_available = detail.is_some() && self.tab != PrTab::Review;
-        let show_panel = shows_panel(detail.is_some(), self.tab, self.panel);
+        let panel_available = detail.is_some() && !hides_panel(tab);
+        let show_panel = shows_panel(detail.is_some(), tab, self.panel);
         let reason = show_panel.then(|| self.inbox_reason(cx)).flatten();
         let viewer = self.viewer_login.clone();
         let (head, panel) = match pr {
@@ -419,22 +577,24 @@ impl Render for PrView {
                     panel_toggle: panel_available.then_some(self.panel),
                     viewer: viewer.as_deref(),
                 };
-                let show_review = self.tab != PrTab::Review;
+                let show_review = tab != PrTab::Review;
                 let actions = properties::action_buttons(&props, show_review, cx);
                 let panel = show_panel.then(|| properties::panel(&props, reason.as_ref(), cx));
                 let cards = SessionCatalog::global(cx)
                     .map(|catalog| catalog.read(cx).open_for_pr(&self.key, now, cx))
                     .unwrap_or_default();
-                let open: HashSet<String> = Workspace::global(cx)
-                    .and_then(|workspace| workspace.upgrade())
-                    .map(|workspace| {
-                        cards
-                            .iter()
-                            .filter(|card| workspace.read(cx).is_session_open(&card.id, cx))
-                            .map(|card| card.id.clone())
-                            .collect()
+                let workspace = Workspace::global(cx).and_then(|workspace| workspace.upgrade());
+                let me = cx.entity_id();
+                let open: HashSet<String> = cards
+                    .iter()
+                    .filter(|card| {
+                        self.agent.read(cx).is_showing(&card.id)
+                            || workspace.as_ref().is_some_and(|workspace| {
+                                workspace.read(cx).is_session_open(&card.id, Some(me), cx)
+                            })
                     })
-                    .unwrap_or_default();
+                    .map(|card| card.id.clone())
+                    .collect();
                 let count = match self.related.read(cx).state() {
                     RelatedState::Ready(related) => related.len(),
                     _ => 0,
@@ -446,13 +606,21 @@ impl Render for PrView {
             None => (body::pr_fallback_header(cx), None),
         };
         let banner = self.error_banner(cx);
-        let summary_banner = (self.tab == PrTab::Conversation)
+        let summary_banner = (tab == PrTab::Conversation)
             .then(|| self.summary_banner(cx))
             .flatten();
         let tab_bar = self.tab_bar(cx);
-        let body = self.body(cx);
+        let body = self.body(window, cx);
+        let (drawer, probe) = if layout == ChatLayout::Drawer {
+            self.agent.update(cx, |agent, cx| {
+                (agent.drawer(window, cx), Some(agent.height_probe(cx)))
+            })
+        } else {
+            (None, None)
+        };
         let theme = cx.theme();
         let main = v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -466,7 +634,9 @@ impl Render for PrView {
                     .child(tab_bar),
             )
             .children(summary_banner)
-            .child(div().flex_1().min_h_0().child(body));
+            .child(div().flex_1().min_h_0().child(body))
+            .children(drawer)
+            .children(probe);
         h_flex()
             .key_context(PR_VIEW_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -491,6 +661,38 @@ mod tests {
             PanelState::Collapsed
         ));
         assert!(!shows_panel(true, PrTab::Review, PanelState::Open));
+        assert!(!shows_panel(true, PrTab::Agent, PanelState::Open));
         assert!(!shows_panel(false, PrTab::Conversation, PanelState::Open));
+    }
+
+    #[test]
+    fn agent_tab_exists_only_in_the_pr_tab_layout() {
+        let base = vec![
+            PrTab::Conversation,
+            PrTab::Commits,
+            PrTab::Actions,
+            PrTab::Review,
+        ];
+        for layout in [
+            ChatLayout::Side,
+            ChatLayout::Dock,
+            ChatLayout::Focus,
+            ChatLayout::Drawer,
+        ] {
+            assert_eq!(PrTab::visible(layout), base);
+        }
+        let mut with_agent = base;
+        with_agent.push(PrTab::Agent);
+        assert_eq!(PrTab::visible(ChatLayout::PrTab), with_agent);
+    }
+
+    #[test]
+    fn agent_tab_falls_back_to_the_overview_outside_its_layout() {
+        assert_eq!(visible_tab(PrTab::Agent, ChatLayout::PrTab), PrTab::Agent);
+        assert_eq!(
+            visible_tab(PrTab::Agent, ChatLayout::Drawer),
+            PrTab::Conversation
+        );
+        assert_eq!(visible_tab(PrTab::Review, ChatLayout::Side), PrTab::Review);
     }
 }

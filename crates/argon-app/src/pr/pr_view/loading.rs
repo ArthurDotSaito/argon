@@ -3,6 +3,8 @@ use std::rc::Rc;
 use argon_core::{PrState, PullRequest};
 use argon_github::PrDetail;
 use gpui_kit::Context;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
 
 use super::{Load, MergeState, PrView, app_services, viewer_login};
 use crate::pr::labels;
@@ -68,6 +70,16 @@ impl PrView {
     }
 
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        let discarded = self
+            .review
+            .update(cx, |tab, _| tab.discard_pending_comment());
+        if discarded && let Some(window) = cx.active_window() {
+            cx.defer(move |cx| {
+                _ = window.update(cx, |_, window, cx| {
+                    window.push_notification(Notification::warning(labels::REVIEW_UNAVAILABLE), cx)
+                });
+            });
+        }
         self.refreshing = false;
         self.load = Load::Failed(message.into());
         cx.notify();

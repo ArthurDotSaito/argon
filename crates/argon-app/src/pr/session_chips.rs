@@ -141,6 +141,7 @@ mod tests {
             agent: SharedString::from("Claude Code"),
             model: SharedString::default(),
             status,
+            running_subagents: 0,
             counts: SeverityCounts::default(),
             elapsed: SharedString::default(),
             created_at: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),

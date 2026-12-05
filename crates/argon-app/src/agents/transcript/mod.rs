@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
-use argon_agents::{AgentEvent, PermissionOption, ToolStatus};
-use argon_core::PermissionMode;
+use argon_agents::{AgentEvent, Attachment, PermissionOption, SUBAGENT_KIND, ToolStatus};
+use argon_core::{PermissionMode, ReviewEvent};
 use argon_store::SessionStatus;
 
 const END_TURN: &str = "end_turn";
@@ -45,6 +45,12 @@ pub struct PermissionItem {
     pub state: PermissionState,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentState {
+    pub steps: u32,
+    pub current: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolItem {
     pub id: String,
@@ -52,6 +58,28 @@ pub struct ToolItem {
     pub kind: String,
     pub status: ToolStatus,
     pub output: Option<String>,
+    pub started: Option<Instant>,
+    pub finished: Option<Instant>,
+    pub subagent: Option<SubagentState>,
+    pub stopped: bool,
+}
+
+impl ToolItem {
+    pub fn is_running(&self) -> bool {
+        !self.stopped && self.is_unfinished()
+    }
+
+    pub fn is_unfinished(&self) -> bool {
+        matches!(self.status, ToolStatus::Pending | ToolStatus::InProgress)
+    }
+
+    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
+        let started = self.started?;
+        match self.finished {
+            Some(finished) => Some(finished.saturating_duration_since(started)),
+            None => Some(now.saturating_duration_since(started)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +98,7 @@ impl ThoughtItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     User(String),
+    UserImages(Vec<Attachment>),
     Agent(String),
     Thought(ThoughtItem),
     Tool(ToolItem),
@@ -79,6 +108,10 @@ pub enum Item {
         ids: Vec<i64>,
         outside: usize,
         unreadable: usize,
+    },
+    ReviewComment {
+        verdict: Option<ReviewEvent>,
+        body: String,
     },
     PlanDraft(i64),
     Summary {
@@ -108,6 +141,16 @@ impl Transcript {
 
     pub fn in_turn(&self) -> bool {
         self.in_turn
+    }
+
+    pub fn running_subagents(&self) -> usize {
+        if !self.in_turn {
+            return 0;
+        }
+        self.items
+            .iter()
+            .filter(|item| matches!(item, Item::Tool(tool) if tool.subagent.is_some() && tool.is_running()))
+            .count()
     }
 
     pub fn pending_count(&self) -> usize {
@@ -144,12 +187,16 @@ impl Transcript {
         }
         match event {
             AgentEvent::UserMessage(text) => {
+                self.stop_unfinished_tools(now);
                 self.started = true;
                 self.in_turn = true;
                 self.failed = false;
                 self.plan = None;
                 self.turns += 1;
                 self.items.push(Item::User(text.clone()));
+            }
+            AgentEvent::UserAttachments { attachments } => {
+                self.items.push(Item::UserImages(attachments.clone()));
             }
             AgentEvent::MessageChunk(text) => match self.items.last_mut() {
                 Some(Item::Agent(body)) => body.push_str(text),
@@ -167,6 +214,10 @@ impl Transcript {
                 kind: kind.clone(),
                 status: *status,
                 output: None,
+                started: now,
+                finished: None,
+                subagent: (kind == SUBAGENT_KIND).then(SubagentState::default),
+                stopped: false,
             }),
             AgentEvent::ToolCallUpdate {
                 id,
@@ -177,6 +228,10 @@ impl Transcript {
                 if let Some(tool) = self.tool_mut(id) {
                     if let Some(status) = status {
                         tool.status = *status;
+                        if !tool.is_unfinished() {
+                            tool.stopped = false;
+                            tool.finished = now;
+                        }
                     }
                     if let Some(title) = title {
                         tool.title = title.clone();
@@ -184,6 +239,18 @@ impl Transcript {
                     if let Some(output) = output {
                         tool.output = Some(clip_output(output));
                     }
+                }
+            }
+            AgentEvent::SubagentProgress {
+                parent_id,
+                title,
+                steps,
+            } => {
+                if let Some(tool) = self.tool_mut(parent_id) {
+                    tool.subagent = Some(SubagentState {
+                        steps: *steps,
+                        current: title.clone(),
+                    });
                 }
             }
             AgentEvent::Plan(entries) => match self.plan {
@@ -210,7 +277,7 @@ impl Transcript {
             }
             AgentEvent::PermissionModeChanged(mode) => self.permission_mode = Some(*mode),
             AgentEvent::TurnEnded { stop_reason } => {
-                self.end_turn();
+                self.end_turn(now);
                 if stop_reason != END_TURN {
                     self.items.push(Item::Interrupted(stop_reason.clone()));
                 }
@@ -227,6 +294,10 @@ impl Transcript {
                 });
             }
             AgentEvent::Error(message) => self.items.push(Item::Error(message.clone())),
+            AgentEvent::ReviewComment { verdict, body } => self.items.push(Item::ReviewComment {
+                verdict: *verdict,
+                body: body.clone(),
+            }),
             AgentEvent::PlanDraft { draft_id, .. } => self.push_plan_draft(*draft_id),
             AgentEvent::Summary {
                 id,
@@ -241,7 +312,7 @@ impl Transcript {
     }
 
     pub fn mark_failed(&mut self) {
-        self.end_turn();
+        self.end_turn(None);
         self.failed = true;
     }
 
@@ -264,6 +335,7 @@ impl Transcript {
             SessionStatus::Completed | SessionStatus::Archived => {
                 self.in_turn = false;
                 self.failed = false;
+                self.stop_unfinished_tools(None);
             }
             SessionStatus::Failed => self.mark_failed(),
         }
@@ -298,13 +370,27 @@ impl Transcript {
         self.permission_mode = Some(mode);
     }
 
-    fn end_turn(&mut self) {
+    fn end_turn(&mut self, now: Option<Instant>) {
         self.in_turn = false;
+        self.stop_unfinished_tools(now);
         for item in &mut self.items {
             if let Item::Permission(permission) = item
                 && permission.state == PermissionState::Pending
             {
                 permission.state = PermissionState::Expired;
+            }
+        }
+    }
+
+    fn stop_unfinished_tools(&mut self, now: Option<Instant>) {
+        for item in &mut self.items {
+            if let Item::Tool(tool) = item
+                && tool.is_running()
+            {
+                tool.stopped = true;
+                if tool.finished.is_none() {
+                    tool.finished = now;
+                }
             }
         }
     }
@@ -339,6 +425,9 @@ impl Transcript {
                 existing.title = tool.title;
                 existing.kind = tool.kind;
                 existing.status = tool.status;
+                if existing.subagent.is_none() {
+                    existing.subagent = tool.subagent;
+                }
             }
             None => self.items.push(Item::Tool(tool)),
         }

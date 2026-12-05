@@ -1,7 +1,13 @@
+mod activity;
+mod agent_bar;
 mod agents_view;
+mod attachments;
 mod badges;
 mod card_status;
 mod catalog;
+pub(crate) mod chat_layout;
+mod chat_pill;
+pub(crate) mod chat_style;
 mod choice;
 mod composer;
 mod context;
@@ -28,9 +34,11 @@ mod sessions;
 mod sessions_list;
 mod sink;
 mod start_dialog;
+mod subject_agent;
 mod summary_card;
 mod thread_model;
 mod thread_view;
+mod tool_title;
 mod transcript;
 mod usage_cache;
 mod usage_format;
@@ -42,6 +50,7 @@ pub use agents_view::AgentsView;
 pub(crate) use card_status::CardStatus;
 pub use card_status::SessionFilter;
 pub use catalog::SessionCatalog;
+pub use chat_pill::ChatPillView;
 pub(crate) use choice::{Choice, permission_choices};
 pub(crate) use context::{ContextOptions, Gathered, ReviewPaths, gather, prompt_context};
 pub(crate) use detection::{AgentOption, CardState, card_state};
@@ -59,6 +68,9 @@ pub use sessions::{Activity, AgentSessions, AgentsEvent};
 pub(crate) use sessions_list::SessionCard;
 pub use start_dialog::{
     PlanTarget, RelatedSource, ReviewTarget, SummaryTarget, Target, open as open_start_dialog,
+};
+pub use subject_agent::{
+    ISSUE_KINDS, PR_KINDS, SubjectAgent, SubjectAgentEvent, empty_state as agent_empty_state,
 };
 pub(crate) use usage_cache::{UsageState, needs_consent, plan_usage_consent};
 pub(crate) use usage_format::{Tone, UsageDetail, UsageLine, WindowRow, card_line, detail};

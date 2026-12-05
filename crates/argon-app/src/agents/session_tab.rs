@@ -37,7 +37,7 @@ impl SessionTab {
         let catalog = SessionCatalog::global(cx);
         let focus_handle = cx.focus_handle();
         let mut subscriptions = vec![cx.on_focus(&focus_handle, window, |this, window, cx| {
-            this.focus_composer(window, cx)
+            this.focus_initial(window, cx)
         })];
         subscriptions.extend(catalog.as_ref().map(|catalog| {
             cx.observe_in(catalog, window, |this, _, window, cx| {
@@ -74,7 +74,7 @@ impl SessionTab {
         let view = cx.new(|cx| ThreadView::new(model.clone(), window, cx));
         self.view = Some((model, view));
         if had_focus {
-            match self.composer_focus_handle(cx) {
+            match self.initial_focus_handle(cx) {
                 Some(handle) => handle.focus(window, cx),
                 None => self.focus_handle.focus(window, cx),
             }
@@ -82,16 +82,20 @@ impl SessionTab {
         cx.notify();
     }
 
-    fn focus_composer(&self, window: &mut Window, cx: &mut App) {
-        if let Some(handle) = self.composer_focus_handle(cx) {
+    pub fn thread_model(&self) -> Option<&Entity<ThreadModel>> {
+        self.view.as_ref().map(|(model, _)| model)
+    }
+
+    fn focus_initial(&self, window: &mut Window, cx: &mut App) {
+        if let Some(handle) = self.initial_focus_handle(cx) {
             handle.focus(window, cx);
         }
     }
 
-    fn composer_focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+    fn initial_focus_handle(&self, cx: &App) -> Option<FocusHandle> {
         self.view
             .as_ref()
-            .and_then(|(_, view)| view.read(cx).composer_focus_handle(cx))
+            .map(|(_, view)| view.read(cx).initial_focus_handle(cx))
     }
 
     fn placeholder(&self, cx: &App) -> Div {

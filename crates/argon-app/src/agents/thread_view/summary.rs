@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use super::ThreadView;
+use crate::agents::chat_style::{self, BODY_TEXT, ChatStyle};
 use crate::agents::panel_labels as labels;
-use crate::agents::safe_markdown::agent_markdown;
 use crate::agents::summary_card::{SummaryPart, overview_applies, summary_card_view};
 use crate::project::labels::repo_name;
 use crate::ui::arch_diagram::ArchExcerpt;
@@ -22,6 +22,7 @@ fn part(
     icon: IconName,
     content: SummaryPart,
     top_border: bool,
+    style: &ChatStyle,
     cx: &Context<ThreadView>,
 ) -> gpui_kit::Div {
     let theme = cx.theme();
@@ -39,7 +40,11 @@ fn part(
                 .child(Icon::new(icon).xsmall())
                 .child(content.title),
         )
-        .child(div().text_sm().child(agent_markdown(id, &content.body)));
+        .child(
+            div()
+                .text_size(BODY_TEXT)
+                .child(chat_style::markdown(id, &content.body, style)),
+        );
     if top_border {
         block.border_t_1().border_color(theme.border)
     } else {
@@ -165,6 +170,7 @@ impl ThreadView {
                 IconName::BookOpen,
                 project,
                 false,
+                &self.chat_style,
                 cx,
             )
         });
@@ -173,6 +179,7 @@ impl ThreadView {
             IconName::GitPullRequest,
             view.pr,
             has_project,
+            &self.chat_style,
             cx,
         )
         .children(excerpt);

@@ -2,6 +2,7 @@ use argon_core::{PermissionMode, SessionKind, local_folder_name};
 use chrono::Utc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
@@ -20,7 +21,12 @@ use crate::bottom::duration_label;
 use crate::ui::properties;
 
 impl ThreadView {
-    pub(super) fn properties(&self, reference: SharedString, cx: &App) -> Stateful<Div> {
+    pub(super) fn properties(
+        &self,
+        reference: SharedString,
+        context: Option<Div>,
+        cx: &App,
+    ) -> Stateful<Div> {
         let model = self.model.read(cx);
         let info = model.info();
         let theme = cx.theme();
@@ -61,9 +67,9 @@ impl ThreadView {
         });
         let is_summary = info.kind == SessionKind::Summary;
         let kind = is_summary.then(|| properties::row(labels::PROPERTY_KIND, text(SUMMARIZE), cx));
+        let has_context = context.is_some();
         let session = properties::group(cx)
-            .border_t_0()
-            .pt_0()
+            .when(!has_context, |group| group.border_t_0().pt_0())
             .children(kind)
             .child(properties::row(
                 labels::PROPERTY_STATUS,
@@ -165,6 +171,7 @@ impl ThreadView {
         properties::panel(cx)
             .id("agent-session-properties")
             .overflow_y_scroll()
+            .children(context)
             .child(session)
             .child(agent)
             .children(findings)

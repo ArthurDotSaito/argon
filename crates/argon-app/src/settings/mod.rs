@@ -21,6 +21,7 @@ use gpui_kit::{
 use self::about::AboutSection;
 use self::accounts::AccountsSection;
 use self::agents::AgentsSection;
+use self::appearance::AppearanceSection;
 use self::orgs::OrgsSection;
 use self::templates::TemplatesSection;
 use crate::config_watch::{self, ConfigChanged, ConfigWatch};
@@ -87,6 +88,7 @@ pub struct SettingsView {
     agents: Option<Entity<AgentsSection>>,
     templates: Option<Entity<TemplatesSection>>,
     about: Option<Entity<AboutSection>>,
+    appearance: Option<Entity<AppearanceSection>>,
     _subscription: Subscription,
 }
 
@@ -103,6 +105,7 @@ impl SettingsView {
             agents: None,
             templates: None,
             about: None,
+            appearance: None,
             _subscription: subscription,
         }
     }
@@ -121,6 +124,11 @@ impl SettingsView {
         if let Some(templates) = &self.templates {
             templates.update(cx, |templates, cx| {
                 templates.config_changed(config, window, cx)
+            });
+        }
+        if let Some(appearance) = &self.appearance {
+            appearance.update(cx, |appearance, cx| {
+                appearance.config_changed(config, window, cx)
             });
         }
         cx.notify();
@@ -163,7 +171,11 @@ impl SettingsView {
                 .clone()
                 .into_any_element(),
             Section::Notifications => appearance::notifications(cx).into_any_element(),
-            Section::Appearance => appearance::appearance(cx).into_any_element(),
+            Section::Appearance => self
+                .appearance
+                .get_or_insert_with(|| cx.new(|cx| AppearanceSection::new(window, cx)))
+                .clone()
+                .into_any_element(),
             Section::About => self
                 .about
                 .get_or_insert_with(|| cx.new(AboutSection::new))

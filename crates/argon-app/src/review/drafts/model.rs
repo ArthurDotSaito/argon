@@ -35,6 +35,7 @@ pub struct DraftsModel {
     diff_head: Option<String>,
     pub(super) drafts: Vec<DraftComment>,
     review: DraftReview,
+    loaded: bool,
     submit: SubmitState,
     suspects: Vec<i64>,
     epoch: u64,
@@ -64,6 +65,7 @@ impl DraftsModel {
             diff_head: None,
             drafts: Vec::new(),
             review: empty_review(),
+            loaded: false,
             submit: SubmitState::Idle,
             suspects: Vec::new(),
             epoch: 0,
@@ -80,6 +82,10 @@ impl DraftsModel {
 
     pub fn review(&self) -> &DraftReview {
         &self.review
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     pub fn submit_state(&self) -> &SubmitState {
@@ -121,6 +127,7 @@ impl DraftsModel {
             return;
         }
         self.key = Some(key.clone());
+        self.loaded = false;
         self.epoch += 1;
         let epoch = self.epoch;
         let Some(services) = self.services.clone() else {
@@ -136,6 +143,7 @@ impl DraftsModel {
                     Ok((drafts, review)) => {
                         this.drafts = drafts;
                         this.review = review.unwrap_or_else(empty_review);
+                        this.loaded = true;
                     }
                     Err(error) => {
                         tracing::warn!(%error, "failed to load review drafts");
