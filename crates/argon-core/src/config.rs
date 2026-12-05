@@ -301,6 +301,14 @@ pub enum ChatDockSide {
     Bottom,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSendKey {
+    #[default]
+    Enter,
+    CtrlEnter,
+}
+
 pub const CHAT_ZOOM_MIN: u16 = 80;
 pub const CHAT_ZOOM_MAX: u16 = 160;
 pub const CHAT_ZOOM_STEP: u16 = 10;
@@ -323,6 +331,8 @@ pub struct ChatCfg {
     pub side: ChatSide,
     #[serde(deserialize_with = "lenient_enum")]
     pub dock_side: ChatDockSide,
+    #[serde(deserialize_with = "lenient_enum")]
+    pub send_key: ChatSendKey,
 }
 
 impl Default for ChatCfg {
@@ -335,6 +345,7 @@ impl Default for ChatCfg {
             layout: ChatLayout::default(),
             side: ChatSide::default(),
             dock_side: ChatDockSide::default(),
+            send_key: ChatSendKey::default(),
         }
     }
 }
@@ -564,6 +575,7 @@ mod tests {
                 layout: ChatLayout::PrTab,
                 side: ChatSide::Bottom,
                 dock_side: ChatDockSide::Left,
+                send_key: ChatSendKey::CtrlEnter,
             },
         }
     }
@@ -966,6 +978,32 @@ mod tests {
             toml::from_str("[chat]\nlayout = \"dock\"\ndock_side = \"left\"\n").unwrap();
         assert_eq!(parsed.chat.layout, ChatLayout::Dock);
         assert_eq!(parsed.chat.dock_side, ChatDockSide::Left);
+    }
+
+    #[test]
+    fn chat_send_key_defaults_to_enter_and_round_trips() {
+        assert_eq!(ChatCfg::default().send_key, ChatSendKey::Enter);
+        let config = Config {
+            chat: ChatCfg {
+                send_key: ChatSendKey::CtrlEnter,
+                ..ChatCfg::default()
+            },
+            ..Config::default()
+        };
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("send_key = \"ctrl_enter\""), "{text}");
+        let parsed: Config = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.chat, config.chat);
+    }
+
+    #[test]
+    fn missing_or_unknown_chat_send_key_falls_back_to_enter() {
+        let parsed: Config = toml::from_str("[chat]\nzoom = 120\n").unwrap();
+        assert_eq!(parsed.chat.send_key, ChatSendKey::Enter);
+        let parsed: Config =
+            toml::from_str("[chat]\nsend_key = \"alt_enter\"\nzoom = 120\n").unwrap();
+        assert_eq!(parsed.chat.send_key, ChatSendKey::Enter);
+        assert_eq!(parsed.chat.zoom, 120);
     }
 
     #[test]

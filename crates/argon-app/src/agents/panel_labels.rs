@@ -1,4 +1,4 @@
-use argon_core::{PrRef, ReviewEvent, SessionKind, Severity};
+use argon_core::{ChatSendKey, PrRef, ReviewEvent, SessionKind, Severity};
 
 use super::activity::ActivitySummary;
 use super::card_status::{CardStatus, SessionFilter};
@@ -70,7 +70,21 @@ pub const JOINT: &str = "conjunto";
 pub const SESSION_PR: &str = "PR da sessão";
 pub const NO_FINDINGS: &str = "O agente não reportou achados.";
 pub const SUGGESTION: &str = "sugestão";
-pub const COMPOSER_PLACEHOLDER: &str = "Pergunte ao agente…  (Ctrl+Enter envia)";
+
+pub fn composer_placeholder(key: ChatSendKey) -> &'static str {
+    match key {
+        ChatSendKey::Enter => "Pergunte ao agente…  (Enter envia, Shift+Enter quebra linha)",
+        ChatSendKey::CtrlEnter => "Pergunte ao agente…  (Ctrl+Enter envia)",
+    }
+}
+
+pub fn send_shortcut(key: ChatSendKey) -> &'static str {
+    match key {
+        ChatSendKey::Enter => "Enter",
+        ChatSendKey::CtrlEnter => "Ctrl+Enter",
+    }
+}
+
 pub const SEND: &str = "Enviar";
 pub const STOP: &str = "Parar";
 pub const REFERENCE: &str = "Referenciar a linha selecionada no diff";

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use argon_agents::{Attachment, MAX_ATTACHMENTS};
-use argon_core::{PermissionMode, SessionKind};
+use argon_core::{ChatSendKey, PermissionMode, SessionKind};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -27,6 +27,7 @@ use super::choice::{Choice, permission_choices};
 use super::labels::FULL_ACCESS_RISK;
 use super::panel_labels as labels;
 use super::thread_model::ThreadModel;
+use crate::config_watch::{self, ConfigChanged};
 use crate::review::{Confirm, confirm};
 use crate::workspace::Workspace;
 
@@ -64,6 +65,10 @@ fn paste_action(has_text: bool, has_image: bool, supports_images: bool) -> Paste
     }
 }
 
+fn sends(key: ChatSendKey, secondary: bool, shift: bool) -> bool {
+    secondary || (key == ChatSendKey::Enter && !shift)
+}
+
 pub struct Composer {
     model: Entity<ThreadModel>,
     input: Entity<TextareaState>,
@@ -75,6 +80,7 @@ pub struct Composer {
     was_changing_mode: bool,
     inline_selects: bool,
     attachments: Vec<Attachment>,
+    send_key: ChatSendKey,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,23 +118,32 @@ impl Composer {
     }
 
     pub fn new(model: Entity<ThreadModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let send_key = config_watch::current(cx).chat.send_key;
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(labels::COMPOSER_PLACEHOLDER)
+                .placeholder(labels::composer_placeholder(send_key))
+                .submit_on_enter(send_key == ChatSendKey::Enter)
                 .auto_grow(MIN_ROWS, MAX_ROWS)
         });
+        let watch = config_watch::entity(cx);
         let model_select = cx.new(|cx| SelectState::new(Vec::<Choice>::new(), None, window, cx));
         let mode_select = cx.new(|cx| SelectState::new(permission_choices(), None, window, cx));
         let subscriptions = vec![
             cx.observe(&input, |_, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter {
-                    secondary: true, ..
-                } = event
+                if let InputEvent::PressEnter { secondary, shift } = event
+                    && sends(this.send_key, *secondary, *shift)
                 {
                     this.send(window, cx);
                 }
             }),
+            cx.subscribe_in(
+                &watch,
+                window,
+                |this, _, event: &ConfigChanged, window, cx| {
+                    this.set_send_key(event.0.chat.send_key, window, cx);
+                },
+            ),
             cx.subscribe_in(
                 &model_select,
                 window,
@@ -167,11 +182,24 @@ impl Composer {
             was_changing_mode: false,
             inline_selects: false,
             attachments: Vec::new(),
+            send_key,
             _subscriptions: subscriptions,
         };
         this.sync_models(window, cx);
         this.sync_mode(true, window, cx);
         this
+    }
+
+    fn set_send_key(&mut self, key: ChatSendKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send_key == key {
+            return;
+        }
+        self.send_key = key;
+        self.input.update(cx, |input, cx| {
+            input.set_submit_on_enter(key == ChatSendKey::Enter, cx);
+            input.set_placeholder(labels::composer_placeholder(key), window, cx);
+        });
+        cx.notify();
     }
 
     fn sync_mode(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,7 +571,7 @@ impl Render for Composer {
                 .xsmall()
                 .primary()
                 .disabled(empty)
-                .tooltip("Ctrl+Enter")
+                .tooltip(labels::send_shortcut(self.send_key))
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
         let drop_highlight = theme.primary.opacity(DROP_HIGHLIGHT_OPACITY);
@@ -583,6 +611,20 @@ impl Render for Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_sends_only_in_enter_mode_and_never_with_shift() {
+        assert!(sends(ChatSendKey::Enter, false, false));
+        assert!(!sends(ChatSendKey::Enter, false, true));
+        assert!(!sends(ChatSendKey::CtrlEnter, false, false));
+        assert!(!sends(ChatSendKey::CtrlEnter, false, true));
+    }
+
+    #[test]
+    fn ctrl_enter_sends_in_both_modes() {
+        assert!(sends(ChatSendKey::Enter, true, false));
+        assert!(sends(ChatSendKey::CtrlEnter, true, false));
+    }
 
     #[test]
     fn text_always_pastes_as_text_even_beside_an_image() {

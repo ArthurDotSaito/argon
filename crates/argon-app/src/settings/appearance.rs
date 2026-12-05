@@ -1,6 +1,6 @@
 use argon_core::{
     CHAT_ZOOM_MAX, CHAT_ZOOM_MIN, CHAT_ZOOM_STEP, ChatCfg, ChatDockSide, ChatLayout,
-    ChatLineHeight, ChatSide, Config, Density, ThemeChoice,
+    ChatLineHeight, ChatSendKey, ChatSide, Config, Density, ThemeChoice,
 };
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::radio::{Radio, RadioGroup};
@@ -48,6 +48,11 @@ const DOCK_SIDES: [(ChatDockSide, &str); 3] = [
     (ChatDockSide::Left, labels::SIDE_LEFT),
     (ChatDockSide::Bottom, labels::SIDE_BOTTOM),
     (ChatDockSide::Right, labels::SIDE_RIGHT),
+];
+
+const SEND_KEYS: [(ChatSendKey, &str); 2] = [
+    (ChatSendKey::Enter, labels::SEND_ENTER),
+    (ChatSendKey::CtrlEnter, labels::SEND_CTRL_ENTER),
 ];
 
 const FONT_SELECT_WIDTH: f32 = 280.;
@@ -308,6 +313,12 @@ impl AppearanceSection {
             chat.line_height,
             |config, value| config.chat.line_height = value,
         );
+        let send_key = choice_group(
+            "settings-chat-send-key",
+            &SEND_KEYS,
+            chat.send_key,
+            |config, value| config.chat.send_key = value,
+        );
         let position = ChatPosition::of(chat);
         let layout = div()
             .w(px(FONT_SELECT_WIDTH))
@@ -370,6 +381,7 @@ impl AppearanceSection {
             .child(field(labels::CHAT_LINE_HEIGHT, line_height, cx))
             .child(field(labels::CHAT_POSITION, layout, cx))
             .children(side)
+            .child(field(labels::CHAT_SEND_KEY, send_key, cx))
             .child(field(labels::CHAT_PREVIEW, preview, cx))
             .child(h_flex().child(div().flex_1()).child(restore))
     }
