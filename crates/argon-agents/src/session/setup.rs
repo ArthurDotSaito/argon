@@ -19,7 +19,7 @@ use super::driver::Shared;
 use super::events::{AgentEvent, config_option, config_values, current_value};
 use super::failure::{STDERR_LINES, classify, turn_failure};
 use super::turn::stop_reason_name;
-use super::{Command, Result, SessionContext, SessionError};
+use super::{Command, IMAGES_UNSUPPORTED, Result, SessionContext, SessionError};
 use crate::defaults::ModelSelection;
 use crate::registry::{AgentSpec, ModelInfo};
 
@@ -282,9 +282,13 @@ pub(super) async fn run_connection(
         tokio::select! {
             command = commands.recv() => match command {
                 None | Some(Command::Shutdown) => return Ok(true),
-                Some(Command::Prompt(text)) => {
+                Some(Command::Prompt { text, attachments }) => {
                     if turn.is_some() {
                         shared.emit(AgentEvent::Error("já existe um turno em andamento".to_owned()));
+                        continue;
+                    }
+                    if !attachments.is_empty() {
+                        shared.reject_prompt(IMAGES_UNSUPPORTED);
                         continue;
                     }
                     shared.begin_turn(&text);

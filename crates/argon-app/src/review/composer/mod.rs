@@ -99,6 +99,14 @@ impl ReviewComposer {
         cx.notify();
     }
 
+    pub fn reload_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let review = self.drafts.read(cx).review().clone();
+        self.event = self.options.coerce(review.event);
+        self.input
+            .update(cx, |input, cx| input.set_value(review.body, window, cx));
+        cx.notify();
+    }
+
     pub fn without_focus(&mut self) {
         self.focus_pending = false;
     }

@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
-use argon_agents::{AgentEvent, PermissionOption, SavedFinding, ToolStatus};
-use argon_core::{Finding, PermissionMode, Severity, Side};
+use argon_agents::{
+    AgentEvent, Attachment, PermissionOption, SUBAGENT_KIND, SavedFinding, ToolStatus,
+};
+use argon_core::{Finding, PermissionMode, ReviewEvent, Severity, Side};
 use argon_store::SessionStatus;
 
 use super::*;
@@ -124,6 +126,10 @@ fn tool_updates_change_status_and_output_in_place() {
             kind: "read".into(),
             status: ToolStatus::Completed,
             output: Some("fn main() {}".into()),
+            started: None,
+            finished: None,
+            subagent: None,
+            stopped: false,
         })
     );
 }
@@ -483,6 +489,320 @@ fn each_summary_keeps_its_own_card() {
             &Item::Summary {
                 id: 2,
                 project_updated: false,
+            },
+        ]
+    );
+}
+
+fn dispatch(id: &str) -> AgentEvent {
+    AgentEvent::ToolCall {
+        id: id.into(),
+        title: "Explore · Find usages".into(),
+        kind: SUBAGENT_KIND.into(),
+        status: ToolStatus::InProgress,
+    }
+}
+
+fn progress(id: &str, title: &str, steps: u32) -> AgentEvent {
+    AgentEvent::SubagentProgress {
+        parent_id: id.into(),
+        title: title.into(),
+        steps,
+    }
+}
+
+fn finish_tool(id: &str, status: ToolStatus) -> AgentEvent {
+    AgentEvent::ToolCallUpdate {
+        id: id.into(),
+        status: Some(status),
+        output: None,
+        title: None,
+    }
+}
+
+fn tool_at(transcript: &Transcript, index: usize) -> &ToolItem {
+    let Item::Tool(tool) = &transcript.items()[index] else {
+        panic!("expected tool");
+    };
+    tool
+}
+
+#[test]
+fn a_subagent_tool_starts_with_empty_progress() {
+    let transcript = replay(&[user("go"), dispatch("a1")]);
+    assert_eq!(
+        tool_at(&transcript, 1).subagent,
+        Some(SubagentState {
+            steps: 0,
+            current: String::new()
+        })
+    );
+    let plain = replay(&[
+        user("go"),
+        AgentEvent::ToolCall {
+            id: "t1".into(),
+            title: "Read".into(),
+            kind: "read".into(),
+            status: ToolStatus::Pending,
+        },
+    ]);
+    assert_eq!(tool_at(&plain, 1).subagent, None);
+}
+
+#[test]
+fn subagent_progress_updates_the_parent_tool_and_ignores_unknown_ids() {
+    let transcript = replay(&[
+        user("go"),
+        dispatch("a1"),
+        progress("a1", "Bash: ls", 1),
+        progress("a1", "Read src/a.rs", 2),
+        progress("other", "Bash: pwd", 9),
+    ]);
+    assert_eq!(transcript.items().len(), 2);
+    assert_eq!(
+        tool_at(&transcript, 1).subagent,
+        Some(SubagentState {
+            steps: 2,
+            current: "Read src/a.rs".into()
+        })
+    );
+}
+
+#[test]
+fn tool_timestamps_follow_the_call_and_its_completion() {
+    let start = Instant::now();
+    let mut transcript = Transcript::default();
+    transcript.apply(&user("go"), Some(start));
+    transcript.apply(&dispatch("a1"), Some(start + Duration::from_secs(1)));
+    let running = tool_at(&transcript, 1);
+    assert_eq!(running.finished, None);
+    assert_eq!(
+        running.elapsed(start + Duration::from_secs(49)),
+        Some(Duration::from_secs(48))
+    );
+
+    transcript.apply(
+        &finish_tool("a1", ToolStatus::Completed),
+        Some(start + Duration::from_secs(11)),
+    );
+    let done = tool_at(&transcript, 1);
+    assert_eq!(
+        done.elapsed(start + Duration::from_secs(500)),
+        Some(Duration::from_secs(10))
+    );
+}
+
+#[test]
+fn elapsed_is_unknown_without_a_start() {
+    let transcript = replay(&[
+        user("go"),
+        dispatch("a1"),
+        finish_tool("a1", ToolStatus::Failed),
+    ]);
+    let tool = tool_at(&transcript, 1);
+    assert_eq!(tool.started, None);
+    assert_eq!(tool.elapsed(Instant::now()), None);
+}
+
+#[test]
+fn only_updates_to_a_final_status_stamp_the_finish() {
+    let start = Instant::now();
+    let mut transcript = Transcript::default();
+    transcript.apply(&user("go"), Some(start));
+    transcript.apply(&dispatch("a1"), Some(start));
+    transcript.apply(&finish_tool("a1", ToolStatus::InProgress), Some(start));
+    assert_eq!(tool_at(&transcript, 1).finished, None);
+    transcript.apply(&finish_tool("a1", ToolStatus::Failed), Some(start));
+    assert_eq!(tool_at(&transcript, 1).finished, Some(start));
+}
+
+#[test]
+fn running_subagents_counts_unfinished_ones_during_the_turn() {
+    let mut transcript = replay(&[user("go"), dispatch("a1"), dispatch("a2")]);
+    assert_eq!(transcript.running_subagents(), 2);
+    transcript.apply(&finish_tool("a1", ToolStatus::Completed), None);
+    assert_eq!(transcript.running_subagents(), 1);
+}
+
+#[test]
+fn running_subagents_ignores_other_tools() {
+    let transcript = replay(&[
+        user("go"),
+        AgentEvent::ToolCall {
+            id: "t1".into(),
+            title: "Read".into(),
+            kind: "read".into(),
+            status: ToolStatus::InProgress,
+        },
+    ]);
+    assert_eq!(transcript.running_subagents(), 0);
+}
+
+#[test]
+fn ending_the_turn_stops_counting_subagents_that_never_finished() {
+    for closing in [
+        ended("end_turn"),
+        ended("cancelled"),
+        AgentEvent::Error("x".into()),
+    ] {
+        let mut transcript = replay(&[user("go"), dispatch("a1")]);
+        transcript.apply(&closing, None);
+        if matches!(closing, AgentEvent::Error(_)) {
+            transcript.mark_failed();
+        }
+        assert_eq!(transcript.running_subagents(), 0);
+        let tool = tool_at(&transcript, 1);
+        assert!(tool.stopped);
+        assert!(!tool.is_running());
+        assert_eq!(tool.status, ToolStatus::InProgress);
+    }
+
+    let mut settled = replay(&[user("go"), dispatch("a1")]);
+    settled.settle(SessionStatus::Completed, &[]);
+    assert_eq!(settled.running_subagents(), 0);
+    assert!(tool_at(&settled, 1).stopped);
+}
+
+#[test]
+fn a_cancelled_subagent_stays_stopped_when_the_next_turn_starts() {
+    let start = Instant::now();
+    let mut transcript = Transcript::default();
+    transcript.apply(&user("go"), Some(start));
+    transcript.apply(&dispatch("a1"), Some(start));
+    transcript.apply(&ended("cancelled"), Some(start + Duration::from_secs(5)));
+    transcript.apply(&user("de novo"), Some(start + Duration::from_secs(60)));
+
+    assert!(transcript.in_turn());
+    assert_eq!(transcript.running_subagents(), 0);
+    let old = tool_at(&transcript, 1);
+    assert!(old.stopped);
+    assert!(!old.is_running());
+    assert_eq!(
+        old.elapsed(start + Duration::from_secs(600)),
+        Some(Duration::from_secs(5))
+    );
+
+    transcript.apply(&dispatch("a2"), Some(start + Duration::from_secs(61)));
+    assert_eq!(transcript.running_subagents(), 1);
+    let fresh = tool_at(&transcript, 4);
+    assert!(!fresh.stopped);
+    assert!(fresh.is_running());
+}
+
+#[test]
+fn a_turn_that_never_ended_stops_its_subagents_when_the_next_prompt_arrives() {
+    let transcript = replay(&[user("go"), dispatch("a1"), user("de novo")]);
+    assert_eq!(transcript.running_subagents(), 0);
+    assert!(tool_at(&transcript, 1).stopped);
+}
+
+#[test]
+fn a_late_final_status_clears_the_stopped_marker() {
+    let mut transcript = replay(&[user("go"), dispatch("a1"), ended("cancelled")]);
+    transcript.apply(&finish_tool("a1", ToolStatus::Completed), None);
+    let tool = tool_at(&transcript, 1);
+    assert!(!tool.stopped);
+    assert_eq!(tool.status, ToolStatus::Completed);
+}
+
+fn attachment(name: &str) -> Attachment {
+    Attachment {
+        path: name.into(),
+        media_type: "image/png".into(),
+    }
+}
+
+#[test]
+fn user_attachments_follow_the_user_message_as_their_own_item() {
+    let transcript = replay(&[
+        user("veja"),
+        AgentEvent::UserAttachments {
+            attachments: vec![attachment("1-a.png"), attachment("2-b.png")],
+        },
+        message("ok"),
+    ]);
+    assert_eq!(
+        transcript.items(),
+        [
+            Item::User("veja".into()),
+            Item::UserImages(vec![attachment("1-a.png"), attachment("2-b.png")]),
+            Item::Agent("ok".into()),
+        ]
+    );
+    assert!(transcript.in_turn());
+}
+
+#[test]
+fn old_logs_replay_a_subagent_dispatch_as_a_plain_tool() {
+    let transcript = replay(&[
+        user("go"),
+        AgentEvent::ToolCall {
+            id: "t1".into(),
+            title: "Task".into(),
+            kind: "other".into(),
+            status: ToolStatus::InProgress,
+        },
+        finish_tool("t1", ToolStatus::Completed),
+    ]);
+    let tool = tool_at(&transcript, 1);
+    assert_eq!(tool.subagent, None);
+    assert_eq!(tool.title, "Task");
+    assert_eq!(transcript.running_subagents(), 0);
+}
+
+fn review_comment(verdict: Option<ReviewEvent>, body: &str) -> AgentEvent {
+    AgentEvent::ReviewComment {
+        verdict,
+        body: body.into(),
+    }
+}
+
+#[test]
+fn a_review_comment_becomes_its_own_item_after_the_turn_text() {
+    let transcript = replay(&[
+        user("revise"),
+        message("pronto"),
+        ended("end_turn"),
+        review_comment(Some(ReviewEvent::Approve), "Pode seguir."),
+    ]);
+    assert_eq!(
+        transcript.items(),
+        [
+            Item::User("revise".into()),
+            Item::Agent("pronto".into()),
+            Item::ReviewComment {
+                verdict: Some(ReviewEvent::Approve),
+                body: "Pode seguir.".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn each_turn_comment_adds_a_new_item() {
+    let transcript = replay(&[
+        user("revise"),
+        ended("end_turn"),
+        review_comment(Some(ReviewEvent::RequestChanges), "Primeiro."),
+        user("de novo"),
+        ended("end_turn"),
+        review_comment(None, "Segundo."),
+    ]);
+    let comments: Vec<&Item> = transcript
+        .items()
+        .iter()
+        .filter(|item| matches!(item, Item::ReviewComment { .. }))
+        .collect();
+    assert_eq!(
+        comments,
+        [
+            &Item::ReviewComment {
+                verdict: Some(ReviewEvent::RequestChanges),
+                body: "Primeiro.".into(),
+            },
+            &Item::ReviewComment {
+                verdict: None,
+                body: "Segundo.".into(),
             },
         ]
     );

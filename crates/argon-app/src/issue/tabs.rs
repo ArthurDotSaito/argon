@@ -1,4 +1,4 @@
-use argon_core::SubIssues;
+use argon_core::{ChatLayout, SubIssues};
 use argon_github::{IssueDetail, SubIssueRow};
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
@@ -14,6 +14,7 @@ use super::destination::{self, Destination};
 use super::header::{IssueStatus, status_style};
 use super::issue_view::IssueView;
 use super::labels;
+use crate::agents::chat_layout::current_layout;
 use crate::inbox::{pr_row, repo_ref};
 use crate::pr::{self, CONTENT_MAX_WIDTH, labels as pr_labels};
 
@@ -23,6 +24,7 @@ pub enum IssueTab {
     Conversation,
     LinkedPrs,
     SubIssues,
+    Agent,
 }
 
 impl IssueTab {
@@ -31,6 +33,7 @@ impl IssueTab {
             Self::Conversation => "issue-tab-conversation",
             Self::LinkedPrs => "issue-tab-linked-prs",
             Self::SubIssues => "issue-tab-sub-issues",
+            Self::Agent => "issue-tab-agent",
         }
     }
 
@@ -39,6 +42,7 @@ impl IssueTab {
             Self::Conversation => pr_labels::TAB_CONVERSATION,
             Self::LinkedPrs => labels::TAB_LINKED_PRS,
             Self::SubIssues => labels::TAB_SUB_ISSUES,
+            Self::Agent => pr_labels::TAB_AGENT,
         }
     }
 
@@ -47,22 +51,54 @@ impl IssueTab {
             Self::Conversation => IconName::MessageSquare,
             Self::LinkedPrs => IconName::GitPullRequest,
             Self::SubIssues => IconName::ListTree,
+            Self::Agent => IconName::Bot,
         }
     }
 }
 
+fn visible_tabs(layout: ChatLayout, sub_issues: bool) -> Vec<IssueTab> {
+    [IssueTab::Conversation, IssueTab::LinkedPrs]
+        .into_iter()
+        .chain(sub_issues.then_some(IssueTab::SubIssues))
+        .chain((layout == ChatLayout::PrTab).then_some(IssueTab::Agent))
+        .collect()
+}
+
+fn visible_tab(tab: IssueTab, layout: ChatLayout, sub_issues: bool) -> IssueTab {
+    if visible_tabs(layout, sub_issues).contains(&tab) {
+        tab
+    } else {
+        IssueTab::Conversation
+    }
+}
+
 impl IssueView {
-    pub(super) fn visible_tab(&self) -> IssueTab {
-        match self.tab {
-            IssueTab::SubIssues if self.sub_issue_progress().is_none() => IssueTab::Conversation,
-            tab => tab,
+    pub(super) fn visible_tab(&self, cx: &App) -> IssueTab {
+        visible_tab(
+            self.tab,
+            current_layout(cx),
+            self.sub_issue_progress().is_some(),
+        )
+    }
+
+    pub(super) fn set_tab(&mut self, tab: IssueTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            if self.tab == IssueTab::Agent {
+                self.agent.update(cx, |agent, cx| agent.conceal(cx));
+            }
+            self.tab = tab;
+            cx.notify();
         }
     }
 
-    fn set_tab(&mut self, tab: IssueTab, cx: &mut Context<Self>) {
-        if self.tab != tab {
-            self.tab = tab;
-            cx.notify();
+    fn select_tab(&mut self, tab: IssueTab, window: &mut Window, cx: &mut Context<Self>) {
+        let leaving_agent = self.tab == IssueTab::Agent && tab != IssueTab::Agent;
+        self.set_tab(tab, cx);
+        if tab == IssueTab::Agent {
+            self.agent
+                .update(cx, |agent, cx| agent.focus_chat(window, cx));
+        } else if leaving_agent {
+            self.focus_handle.focus(window, cx);
         }
     }
 
@@ -70,7 +106,7 @@ impl IssueView {
         self.issue()?.sub_issues.filter(|sub| sub.total > 0)
     }
 
-    fn tab_count(&self, tab: IssueTab) -> Option<SharedString> {
+    fn tab_count(&self, tab: IssueTab, cx: &App) -> Option<SharedString> {
         match tab {
             IssueTab::Conversation => self.issue().map(|issue| issue.comments.to_string().into()),
             IssueTab::LinkedPrs => {
@@ -83,25 +119,30 @@ impl IssueView {
             IssueTab::SubIssues => self
                 .sub_issue_progress()
                 .map(|sub| labels::sub_issue_progress(sub).into()),
+            IssueTab::Agent => {
+                let count = self.agent.read(cx).cards().len();
+                (count > 0).then(|| count.to_string().into())
+            }
         }
     }
 
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> Div {
-        let selected = self.visible_tab();
-        let tabs = [IssueTab::Conversation, IssueTab::LinkedPrs]
-            .into_iter()
-            .chain(self.sub_issue_progress().map(|_| IssueTab::SubIssues));
+        let selected = self.visible_tab(cx);
+        let tabs = visible_tabs(current_layout(cx), self.sub_issue_progress().is_some());
         let items: Vec<Stateful<Div>> = tabs
+            .into_iter()
             .map(|tab| {
                 pr::tab_button(
                     tab.id(),
                     tab.icon(),
                     tab.title(),
-                    self.tab_count(tab),
+                    self.tab_count(tab, cx),
                     tab == selected,
                     cx,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_tab(tab, cx)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select_tab(tab, window, cx)
+                }))
             })
             .collect();
         h_flex().px_2().gap_1().items_end().children(items)
@@ -229,4 +270,51 @@ fn sub_issue_row(ix: usize, sub: &SubIssueRow, cx: &App) -> Stateful<Div> {
                 .text_sm()
                 .child(sub.title.clone()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_tab_exists_only_in_the_pr_tab_layout() {
+        let base = vec![IssueTab::Conversation, IssueTab::LinkedPrs];
+        for layout in [
+            ChatLayout::Side,
+            ChatLayout::Dock,
+            ChatLayout::Focus,
+            ChatLayout::Drawer,
+        ] {
+            assert_eq!(visible_tabs(layout, false), base);
+        }
+        assert_eq!(
+            visible_tabs(ChatLayout::PrTab, true),
+            vec![
+                IssueTab::Conversation,
+                IssueTab::LinkedPrs,
+                IssueTab::SubIssues,
+                IssueTab::Agent,
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_tabs_fall_back_to_the_conversation() {
+        assert_eq!(
+            visible_tab(IssueTab::Agent, ChatLayout::PrTab, false),
+            IssueTab::Agent
+        );
+        assert_eq!(
+            visible_tab(IssueTab::Agent, ChatLayout::Drawer, false),
+            IssueTab::Conversation
+        );
+        assert_eq!(
+            visible_tab(IssueTab::SubIssues, ChatLayout::PrTab, false),
+            IssueTab::Conversation
+        );
+        assert_eq!(
+            visible_tab(IssueTab::SubIssues, ChatLayout::Side, true),
+            IssueTab::SubIssues
+        );
+    }
 }

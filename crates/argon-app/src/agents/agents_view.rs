@@ -181,6 +181,17 @@ impl AgentsView {
             (None, Some(note)) => Some((note, theme.warning)),
             (None, None) => None,
         };
+        let subagents = (card.running_subagents > 0).then(|| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!(
+                    "· {}",
+                    labels::running_with_subagents(card.running_subagents)
+                ))
+        });
         columns::list_row(
             SharedString::from(format!("agents-row-{}", card.id)),
             false,
@@ -188,10 +199,13 @@ impl AgentsView {
         )
         .pl(px(ROW_INDENT))
         .child(
-            div()
+            h_flex()
                 .w(px(STATUS_WIDTH))
                 .flex_none()
-                .child(status_chip(card.status, cx)),
+                .gap_1()
+                .items_center()
+                .child(status_chip(card.status, cx))
+                .children(subagents),
         )
         .child(
             h_flex()

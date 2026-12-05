@@ -1,4 +1,5 @@
 mod arch;
+mod comment_output;
 mod config;
 mod diff;
 mod fence;
@@ -23,10 +24,13 @@ pub use arch::{
     ArchEdge, ArchGraph, ArchNode, Lane, MAX_ARCH_EDGES, MAX_ARCH_NODES, NodeKind, Via,
     is_repo_full_name, parse_arch, parse_touched,
 };
+pub use comment_output::{ReviewComment, parse_review_comment};
 pub use config::{
-    AgentCfg, AgentKind, AppearanceCfg, Config, ConfigError, Density, MAX_CONSUMER_REPOS,
-    MAX_JOINT_PRS, MAX_RELATED_REPOS, NotificationsCfg, OrgsCfg, PanelState, PermissionMode,
-    ReviewCfg, SyncCfg, ThemeChoice, repo_key,
+    AgentCfg, AgentKind, AppearanceCfg, CHAT_ZOOM_DEFAULT, CHAT_ZOOM_MAX, CHAT_ZOOM_MIN,
+    CHAT_ZOOM_STEP, ChatCfg, ChatDockSide, ChatLayout, ChatLineHeight, ChatSendKey, ChatSide,
+    Config, ConfigError, Density, MAX_CONSUMER_REPOS, MAX_JOINT_PRS, MAX_RELATED_REPOS,
+    NotificationsCfg, OrgsCfg, PanelState, PermissionMode, ReviewCfg, SyncCfg, ThemeChoice,
+    repo_key,
 };
 pub use diff::{DiffError, DiffLine, Hunk, LineKind, SplitRow, anchor, parse_patch, split_rows};
 pub use findings::{

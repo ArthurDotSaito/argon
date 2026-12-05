@@ -17,8 +17,8 @@ use super::server::{OpencodeServer, start};
 use crate::http::LocalApi;
 use crate::registry::{AgentSpec, ModelInfo};
 use crate::session::{
-    AgentEvent, Command, DriverFuture, DriverRun, PermissionAnswer, PermissionAsk, PermissionReply,
-    Ready, Result, SessionError, Shared, StderrTail,
+    AgentEvent, Attachment, Command, DriverFuture, DriverRun, PermissionAnswer, PermissionAsk,
+    PermissionReply, Ready, Result, SessionError, Shared, StderrTail, encode_images,
 };
 
 #[path = "driver_state.rs"]
@@ -159,9 +159,9 @@ impl Session {
             };
             match wake {
                 Wake::Command(None | Some(Command::Shutdown)) => return Ok(true),
-                Wake::Command(Some(Command::Prompt(text))) => {
+                Wake::Command(Some(Command::Prompt { text, attachments })) => {
                     let paused = *awaiting.borrow();
-                    self.prompt(text, paused).await;
+                    self.prompt(text, attachments, paused).await;
                 }
                 Wake::Command(Some(Command::Cancel)) => self.cancel().await,
                 Wake::Command(Some(Command::SetModel { model, reply })) => {
@@ -263,12 +263,23 @@ impl Session {
         }
     }
 
-    async fn prompt(&mut self, text: String, paused: bool) {
+    async fn prompt(&mut self, text: String, attachments: Vec<Attachment>, paused: bool) {
         if self.turns.in_turn() {
             self.shared.emit(AgentEvent::Error(BUSY_TURN.to_owned()));
             return;
         }
-        self.shared.begin_turn(&text);
+        let images = match encode_images(&attachments).await {
+            Ok(encoded) => attachments
+                .iter()
+                .map(Attachment::file_name)
+                .zip(encoded)
+                .collect::<Vec<_>>(),
+            Err(message) => {
+                self.shared.reject_prompt(message);
+                return;
+            }
+        };
+        self.shared.begin_turn_with(&text, &attachments);
         if let Err(error) = self.ensure_server().await {
             self.shared
                 .fail(format!("não consegui reiniciar o OpenCode: {error}"));
@@ -279,7 +290,7 @@ impl Session {
             return;
         }
         let path = session_path(self.root(), "prompt");
-        if let Err(error) = self.post(&path, &prompt_body(&text)).await {
+        if let Err(error) = self.post(&path, &prompt_body(&text, &images)).await {
             self.shared
                 .fail(format!("não consegui enviar o prompt ao OpenCode: {error}"));
             return;

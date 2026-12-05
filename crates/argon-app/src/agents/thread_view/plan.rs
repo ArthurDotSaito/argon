@@ -9,9 +9,10 @@ use gpui_kit::{
 };
 
 use super::ThreadView;
+use crate::agents::chat_style::{self, BODY_TEXT};
 use crate::agents::panel_labels as labels;
 use crate::agents::plan_card::{PlanCardView, can_publish, plan_card_view};
-use crate::agents::safe_markdown::{agent_markdown, is_safe_link};
+use crate::agents::safe_markdown::is_safe_link;
 use crate::agents::thread_model::PlanBusy;
 use crate::agents::transcript::Item;
 use crate::review::{CommentEditor, CommentEditorEvent, EditorAction, EditorKind};
@@ -99,9 +100,10 @@ impl ThreadView {
             .child(div().flex_1())
             .children(published_link);
         let body = show_body.then(|| {
-            div().text_sm().child(agent_markdown(
+            div().text_size(BODY_TEXT).child(chat_style::markdown(
                 SharedString::from(format!("plan-body-{id}")),
                 &data.body,
+                &self.chat_style,
             ))
         });
         let error = data

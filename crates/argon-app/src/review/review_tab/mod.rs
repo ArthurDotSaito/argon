@@ -1,4 +1,5 @@
 mod blocks;
+mod comment;
 mod editor;
 mod load;
 mod mutations;
@@ -21,6 +22,8 @@ use super::file_tree::{FileTree, FileTreeEvent};
 use super::labels;
 use super::threads::{ThreadUi, ThreadUiEvent, file_threads};
 use crate::services::{AppServices, Services};
+pub use comment::OnCommentApplied;
+use comment::PendingComment;
 use editor::{EditorTarget, OpenEditor};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,6 +68,7 @@ pub struct ReviewTab {
     editor: Option<OpenEditor>,
     viewer_login: Option<String>,
     composer: Option<(Entity<ReviewComposer>, Subscription)>,
+    pending_comment: Option<PendingComment>,
     split: Entity<ResizableState>,
     services: Option<Services>,
     load_task: Option<Task<()>>,
@@ -130,6 +134,9 @@ impl ReviewTab {
             cx.subscribe_in(&drafts, window, |this, _, event, window, cx| {
                 this.on_drafts_event(event, window, cx)
             }),
+            cx.observe_in(&drafts, window, |this, _, window, cx| {
+                this.settle_pending_comment(window, cx)
+            }),
         ];
         Self {
             detail: None,
@@ -151,6 +158,7 @@ impl ReviewTab {
             editor: None,
             viewer_login: None,
             composer: None,
+            pending_comment: None,
             split: cx.new(|_| ResizableState::default()),
             services: cx
                 .try_global::<AppServices>()
@@ -201,6 +209,9 @@ impl ReviewTab {
         }
         self.active = active;
         self.focus_pending = active;
+        if !active {
+            self.discard_pending_comment();
+        }
         if active && matches!(self.files, Files::Idle | Files::Failed(_)) {
             self.load_files(false, cx);
         } else if active && self.stale {

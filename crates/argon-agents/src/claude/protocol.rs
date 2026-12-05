@@ -1,10 +1,13 @@
 use serde_json::{Value, json};
 
-use crate::session::{AgentEvent, PermissionAsk, ToolStatus, input_paths, native_options_for};
+use crate::session::{
+    AgentEvent, EncodedImage, PermissionAsk, SUBAGENT_KIND, ToolStatus, input_paths,
+    native_options_for,
+};
 use crate::util::json_text;
 
 const OUTPUT_LIMIT: usize = 8000;
-const SUBJECT_LIMIT: usize = 120;
+const SUBJECT_LIMIT: usize = 400;
 const SUBJECT_KEYS: [&str; 7] = [
     "file_path",
     "notebook_path",
@@ -33,6 +36,10 @@ pub(crate) enum ClaudeLine {
         ask: Box<PermissionAsk>,
         input: Value,
     },
+    Subagent {
+        parent_id: String,
+        titles: Vec<String>,
+    },
     ApiError(String),
     TurnEnd {
         stop_reason: String,
@@ -57,6 +64,8 @@ pub(crate) fn parse_line(line: &str) -> ClaudeLine {
 
 const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 const SUBAGENT_KEY: &str = "subagent_type";
+const DESCRIPTION_KEY: &str = "description";
+const SUBAGENT_TITLE_SEPARATOR: &str = " \u{b7} ";
 
 fn dispatched_subagent(tool_name: &str, input: &Value) -> Option<String> {
     if SUBAGENT_TOOLS.contains(&tool_name) {
@@ -73,12 +82,26 @@ pub(crate) fn kind_for(tool_name: &str) -> &'static str {
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => "edit",
         "Bash" | "BashOutput" | "KillShell" => "execute",
         "WebFetch" | "WebSearch" => "fetch",
+        name if SUBAGENT_TOOLS.contains(&name) => SUBAGENT_KIND,
         _ => "other",
     }
 }
 
-pub(crate) fn user_message(text: &str) -> String {
-    json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
+pub(crate) fn user_message(text: &str, images: &[EncodedImage]) -> String {
+    if images.is_empty() {
+        return json!({"type": "user", "message": {"role": "user", "content": text}}).to_string();
+    }
+    let content: Vec<Value> = images
+        .iter()
+        .map(|image| {
+            json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": image.media_type, "data": image.data},
+            })
+        })
+        .chain((!text.is_empty()).then(|| json!({"type": "text", "text": text})))
+        .collect();
+    json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
 pub(crate) fn allow(request_id: &str, input: &Value) -> String {
@@ -140,10 +163,8 @@ fn content_blocks(value: &Value) -> &[Value] {
         .unwrap_or_default()
 }
 
-fn is_subagent(value: &Value) -> bool {
-    value
-        .get("parent_tool_use_id")
-        .is_some_and(Value::is_string)
+fn parent_tool_use_id(value: &Value) -> Option<&str> {
+    value.get("parent_tool_use_id").and_then(Value::as_str)
 }
 
 fn events_or_ignore(events: Vec<AgentEvent>) -> ClaudeLine {
@@ -154,9 +175,27 @@ fn events_or_ignore(events: Vec<AgentEvent>) -> ClaudeLine {
     }
 }
 
-fn parse_assistant(value: &Value) -> ClaudeLine {
-    if is_subagent(value) {
+fn subagent_line(value: &Value, parent_id: &str) -> ClaudeLine {
+    let titles: Vec<String> = content_blocks(value)
+        .iter()
+        .filter(|block| block_type(block) == Some("tool_use"))
+        .map(|block| {
+            let name = json_text(block, "name").unwrap_or_default();
+            tool_title(&name, block.get("input").unwrap_or(&Value::Null))
+        })
+        .collect();
+    if titles.is_empty() {
         return ClaudeLine::Ignore;
+    }
+    ClaudeLine::Subagent {
+        parent_id: parent_id.to_owned(),
+        titles,
+    }
+}
+
+fn parse_assistant(value: &Value) -> ClaudeLine {
+    if let Some(parent_id) = parent_tool_use_id(value) {
+        return subagent_line(value, parent_id);
     }
     let blocks = content_blocks(value);
     if flag(value, "isApiErrorMessage") {
@@ -211,7 +250,23 @@ fn todo_items(input: &Value) -> Vec<String> {
 }
 
 fn tool_title(name: &str, input: &Value) -> String {
+    if SUBAGENT_TOOLS.contains(&name) {
+        return subagent_title(name, input);
+    }
     titled(name, input, SUBJECT_LIMIT)
+}
+
+fn subagent_title(name: &str, input: &Value) -> String {
+    let parts: Vec<String> = [SUBAGENT_KEY, DESCRIPTION_KEY]
+        .iter()
+        .filter_map(|key| json_text(input, key))
+        .map(|text| text.replace(LINE_BREAKS, " ").trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return name.to_owned();
+    }
+    truncate(&parts.join(SUBAGENT_TITLE_SEPARATOR), SUBJECT_LIMIT)
 }
 
 fn ask_title(name: &str, input: &Value) -> String {
@@ -237,6 +292,9 @@ fn truncate(text: &str, limit: usize) -> String {
 }
 
 fn parse_user(value: &Value) -> ClaudeLine {
+    if parent_tool_use_id(value).is_some() {
+        return ClaudeLine::Ignore;
+    }
     events_or_ignore(
         content_blocks(value)
             .iter()

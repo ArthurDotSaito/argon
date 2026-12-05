@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use argon_agents::SUBAGENT_KIND;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::spinner::Spinner;
@@ -12,12 +13,13 @@ use gpui_kit::{
 use super::{
     CONTENT_PADDING_X, ITEM_GAP, RADIUS, TRANSCRIPT_MAX_WIDTH, TRANSCRIPT_PADDING_Y, ThreadView,
 };
+use crate::agents::activity::activity_label;
 use crate::agents::card_status::login_hint;
+use crate::agents::chat_style::{self, BODY_TEXT, ChatStyle};
 use crate::agents::finding_card::findings_block;
 use crate::agents::message_text::hide_output_blocks;
 use crate::agents::panel_labels as labels;
 use crate::agents::permission_card::permission_card;
-use crate::agents::safe_markdown::agent_markdown;
 use crate::agents::transcript::Item;
 
 const USER_PREVIEW_CHARS: usize = 480;
@@ -26,7 +28,6 @@ const USER_INDENT: f32 = 48.;
 const USER_PADDING_X: f32 = 12.;
 const USER_PADDING_Y: f32 = 8.;
 const USER_LABEL_GAP: f32 = 2.;
-const TOOL_GROUP_LIMIT: usize = 25;
 
 fn preview(text: &str, limit: usize) -> (String, bool) {
     match text.char_indices().nth(limit) {
@@ -35,15 +36,26 @@ fn preview(text: &str, limit: usize) -> (String, bool) {
     }
 }
 
+pub(super) fn is_activity(item: &Item) -> bool {
+    match item {
+        Item::Thought(_) => true,
+        Item::Tool(tool) => tool.kind != SUBAGENT_KIND,
+        _ => false,
+    }
+}
+
+fn is_hidden(item: &Item) -> bool {
+    matches!(item, Item::User(text) if text.is_empty())
+}
+
 pub(super) fn group_rows(items: &[Item]) -> Vec<Range<usize>> {
     let mut rows: Vec<Range<usize>> = Vec::new();
     for (ix, item) in items.iter().enumerate() {
+        if is_hidden(item) {
+            continue;
+        }
         match rows.last_mut() {
-            Some(row)
-                if matches!(item, Item::Tool(_))
-                    && matches!(items[row.start], Item::Tool(_))
-                    && row.len() < TOOL_GROUP_LIMIT =>
-            {
+            Some(row) if row.end == ix && is_activity(item) && is_activity(&items[row.start]) => {
                 row.end = ix + 1;
             }
             _ => rows.push(ix..ix + 1),
@@ -62,21 +74,21 @@ impl ThreadView {
         let last = transcript.items().len().saturating_sub(1);
         let ix = range.start;
         let streaming = ix == last && transcript.is_streaming();
-        let open_thought = ix == last && transcript.in_turn();
+        let in_turn = transcript.in_turn();
         let Some(first) = transcript.items().get(ix) else {
             return div().into_any_element();
         };
-        if matches!(first, Item::Tool(_)) {
-            let lines = self.tool_lines(transcript.items().get(range).unwrap_or_default(), cx);
-            return transcript_row(self.tool_table(row, lines, cx));
+        if is_activity(first) {
+            return transcript_row(self.activity_row(row, range, cx));
         }
         let item = first.clone();
         let weak = self.model.downgrade();
         let element = match item {
             Item::User(text) => self.user_message(ix, row, &text, cx),
-            Item::Agent(text) => agent_message(ix, &text, streaming),
-            Item::Thought(thought) => self.thought(ix, row, &thought, open_thought, cx),
-            Item::Tool(_) => div().into_any_element(),
+            Item::UserImages(attachments) => self.user_images(ix, &attachments, cx),
+            Item::Agent(text) => agent_message(ix, &text, streaming, &self.chat_style),
+            Item::Tool(tool) => self.subagent_card(row, &tool, in_turn, cx),
+            Item::Thought(_) => div().into_any_element(),
             Item::Plan(entries) => self.plan(&entries, cx),
             Item::Permission(permission) => {
                 permission_card(weak, &permission, cx).into_any_element()
@@ -87,6 +99,9 @@ impl ThreadView {
                 unreadable,
             } => findings_block(weak, &ids, (outside, unreadable), self.model.read(cx), cx)
                 .into_any_element(),
+            Item::ReviewComment { verdict, body } => {
+                self.review_comment_card(ix, verdict, &body, cx)
+            }
             Item::PlanDraft(id) => self.plan_card(id, cx),
             Item::Summary {
                 id,
@@ -114,7 +129,10 @@ impl ThreadView {
         if let Some(error) = model.load_error().cloned() {
             row = row.child(status_line(error, theme.danger));
         }
-        if model.transcript().is_thinking() {
+        let transcript = model.transcript();
+        if let Some(label) =
+            activity_label(transcript.running_subagents(), transcript.is_thinking())
+        {
             row = row.child(
                 h_flex()
                     .gap_1p5()
@@ -122,7 +140,7 @@ impl ThreadView {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(Spinner::new().xsmall().color(theme.muted_foreground))
-                    .child(labels::THINKING),
+                    .child(label),
             );
         }
         row.into_any_element()
@@ -137,6 +155,9 @@ impl ThreadView {
     ) -> AnyElement {
         let key: SharedString = format!("user:{ix}").into();
         let expanded = self.is_expanded(&key);
+        if ix == 0 && !expanded && text.chars().nth(USER_PREVIEW_CHARS).is_some() {
+            return self.prompt_chip(ix, row, key, text.chars().count(), cx);
+        }
         let (shown, truncated) = if expanded {
             (text.to_owned(), true)
         } else {
@@ -163,7 +184,7 @@ impl ThreadView {
             .gap(px(USER_LABEL_GAP))
             .rounded(px(RADIUS))
             .bg(theme.secondary)
-            .text_sm()
+            .text_size(BODY_TEXT)
             .child(div().child(shown))
             .child(
                 h_flex()
@@ -172,6 +193,36 @@ impl ThreadView {
                     .text_color(theme.muted_foreground)
                     .child(labels::YOU)
                     .children(toggle),
+            )
+            .into_any_element()
+    }
+
+    fn prompt_chip(
+        &self,
+        ix: usize,
+        row: usize,
+        key: SharedString,
+        chars: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        h_flex()
+            .justify_end()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("user-prompt-{ix}")))
+                    .gap_1p5()
+                    .items_center()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(px(RADIUS))
+                    .bg(theme.secondary)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .child(Icon::new(IconName::ChevronRight).xsmall())
+                    .child(labels::initial_prompt(chars))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), row, cx))),
             )
             .into_any_element()
     }
@@ -220,7 +271,7 @@ impl ThreadView {
                                 .px_1p5()
                                 .rounded(theme.radius)
                                 .bg(theme.secondary)
-                                .font_family(theme.mono_font_family.clone())
+                                .font_family(self.chat_style.mono_font_family.clone())
                                 .text_xs()
                                 .child(hint.command.clone()),
                         )
@@ -255,7 +306,7 @@ impl ThreadView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(theme.mono_font_family.clone())
+                    .font_family(self.chat_style.mono_font_family.clone())
                     .child(message.to_owned()),
             )
             .into_any_element()
@@ -266,11 +317,17 @@ fn transcript_row(element: AnyElement) -> AnyElement {
     div()
         .px(px(CONTENT_PADDING_X))
         .pb(px(ITEM_GAP))
-        .child(div().max_w(px(TRANSCRIPT_MAX_WIDTH)).child(element))
+        .child(
+            div()
+                .w_full()
+                .max_w(chat_style::transcript_width(TRANSCRIPT_MAX_WIDTH))
+                .mx_auto()
+                .child(element),
+        )
         .into_any_element()
 }
 
-fn agent_message(ix: usize, text: &str, streaming: bool) -> AnyElement {
+fn agent_message(ix: usize, text: &str, streaming: bool, style: &ChatStyle) -> AnyElement {
     let text = hide_output_blocks(text);
     let body = if streaming {
         format!("{text}{CURSOR}")
@@ -278,10 +335,11 @@ fn agent_message(ix: usize, text: &str, streaming: bool) -> AnyElement {
         text
     };
     div()
-        .text_sm()
-        .child(agent_markdown(
+        .text_size(BODY_TEXT)
+        .child(chat_style::markdown(
             SharedString::from(format!("agent-msg-{ix}")),
             &body,
+            style,
         ))
         .into_any_element()
 }
@@ -296,10 +354,10 @@ fn status_line(text: SharedString, color: gpui_kit::Hsla) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use argon_agents::ToolStatus;
+    use argon_agents::{Attachment, ToolStatus};
 
     use super::*;
-    use crate::agents::transcript::{PermissionItem, PermissionState, ToolItem};
+    use crate::agents::transcript::{PermissionItem, PermissionState, ThoughtItem, ToolItem};
 
     fn tool(n: usize) -> Item {
         Item::Tool(ToolItem {
@@ -308,6 +366,26 @@ mod tests {
             kind: "read".into(),
             status: ToolStatus::Completed,
             output: None,
+            started: None,
+            finished: None,
+            subagent: None,
+            stopped: false,
+        })
+    }
+
+    fn subagent(n: usize) -> Item {
+        let Item::Tool(mut tool) = tool(n) else {
+            unreachable!()
+        };
+        tool.kind = SUBAGENT_KIND.into();
+        Item::Tool(tool)
+    }
+
+    fn thought() -> Item {
+        Item::Thought(ThoughtItem {
+            text: String::new(),
+            started: None,
+            finished: None,
         })
     }
 
@@ -319,6 +397,20 @@ mod tests {
             options: Vec::new(),
             state: PermissionState::Pending,
         })
+    }
+
+    #[test]
+    fn a_review_comment_is_its_own_row() {
+        let items = [
+            Item::Agent("ok".into()),
+            Item::ReviewComment {
+                verdict: None,
+                body: "b".into(),
+            },
+            tool(0),
+        ];
+        assert!(!is_activity(&items[1]));
+        assert_eq!(group_rows(&items), vec![0..1, 1..2, 2..3]);
     }
 
     #[test]
@@ -345,18 +437,83 @@ mod tests {
     }
 
     #[test]
-    fn tool_groups_are_capped() {
-        let items: Vec<Item> = (0..30).map(tool).collect();
-        assert_eq!(
-            group_rows(&items),
-            vec![0..TOOL_GROUP_LIMIT, TOOL_GROUP_LIMIT..30]
-        );
+    fn thoughts_and_tools_share_a_row() {
+        let items = [
+            Item::User("hi".into()),
+            thought(),
+            tool(0),
+            thought(),
+            tool(1),
+            Item::Agent("done".into()),
+            thought(),
+        ];
+        assert_eq!(group_rows(&items), vec![0..1, 1..5, 5..6, 6..7]);
+    }
+
+    #[test]
+    fn each_subagent_is_its_own_row() {
+        let items = [
+            Item::User("go".into()),
+            tool(0),
+            subagent(1),
+            subagent(2),
+            tool(3),
+            thought(),
+        ];
+        assert!(!is_activity(&items[2]));
+        assert_eq!(group_rows(&items), vec![0..1, 1..2, 2..3, 3..4, 4..6]);
+    }
+
+    #[test]
+    fn user_images_are_their_own_row_between_the_message_and_the_activity() {
+        let images = Item::UserImages(vec![Attachment {
+            path: "1-a.png".into(),
+            media_type: "image/png".into(),
+        }]);
+        let items = [
+            Item::User("veja".into()),
+            images.clone(),
+            tool(0),
+            thought(),
+            images,
+            tool(1),
+        ];
+        assert!(!is_activity(&items[1]));
+        assert_eq!(group_rows(&items), vec![0..1, 1..2, 2..4, 4..5, 5..6]);
+    }
+
+    #[test]
+    fn an_image_only_message_has_no_row_of_its_own() {
+        let images = Item::UserImages(vec![Attachment {
+            path: "1-a.png".into(),
+            media_type: "image/png".into(),
+        }]);
+        let items = [
+            Item::Agent("ok".into()),
+            Item::User(String::new()),
+            images,
+            tool(0),
+        ];
+        assert_eq!(group_rows(&items), vec![0..1, 2..3, 3..4]);
+    }
+
+    #[test]
+    fn activity_never_merges_across_a_hidden_message() {
+        let items = [tool(0), Item::User(String::new()), tool(1)];
+        assert_eq!(group_rows(&items), vec![0..1, 2..3]);
+    }
+
+    #[test]
+    fn activity_runs_are_not_capped() {
+        let items: Vec<Item> = (0..60).map(tool).collect();
+        assert_eq!(group_rows(&items), vec![0..60]);
     }
 
     #[test]
     fn appending_items_only_touches_the_last_row() {
         let mut items: Vec<Item> = vec![Item::User("go".into())];
         items.extend((0..27).map(tool));
+        items.push(thought());
         items.push(Item::Agent("ok".into()));
         items.push(permission("p"));
         items.extend((27..30).map(tool));

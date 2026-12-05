@@ -724,3 +724,41 @@ fn only_review_padrao_supports_joint_reviews() {
     }
     assert!(!template("{{pr.number}}").supports_joint());
 }
+
+#[test]
+fn review_templates_ask_for_the_comment_block_with_the_session_nonce_before_the_findings() {
+    for template in review_templates() {
+        for ctx in [context(), joint_context()] {
+            let rendered = render_prompt(&template, &ctx, 0).unwrap();
+            let text = &rendered.text;
+            let opening = format!("\n````argon-comment-{}\nverdict: ", rendered.nonce);
+            let findings = format!("```argon-findings-{}\n", rendered.nonce);
+
+            assert_eq!(text.matches(&opening).count(), 1, "{}", template.id);
+            assert!(
+                text.find(&opening).unwrap() < text.find(&findings).unwrap(),
+                "{}",
+                template.id
+            );
+            assert!(
+                text.contains("`verdict: request_changes`"),
+                "{}",
+                template.id
+            );
+            assert!(!text.contains("Um comentário sugerido para publicar no PR"));
+        }
+    }
+}
+
+#[test]
+fn joint_review_padrao_addresses_the_comment_to_the_origin_pr() {
+    let joint = render_prompt(&embedded(REVIEW_PADRAO), &joint_context(), 0)
+        .unwrap()
+        .text;
+    let single = render_prompt(&embedded(REVIEW_PADRAO), &context(), 0)
+        .unwrap()
+        .text;
+
+    assert!(joint.contains("comentário sugerido para o PR de origem, acme/api#42,"));
+    assert!(single.contains("comentário sugerido para o PR dentro de um bloco"));
+}

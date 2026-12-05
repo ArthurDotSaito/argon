@@ -1,5 +1,5 @@
-use gpui_kit::Entity;
 use gpui_kit::component::dock::{DockArea, DockPlacement, NodeId, PaneRef, PaneTree, PanelId};
+use gpui_kit::{App, Entity};
 
 use crate::center::CenterPanel;
 
@@ -50,6 +50,29 @@ pub fn group_panels(area: &DockArea, node: NodeId) -> Vec<PanelId> {
             PaneRef::Split { .. } => None,
         })
         .unwrap_or_default()
+}
+
+pub fn named_panel(
+    area: &DockArea,
+    placement: DockPlacement,
+    name: &str,
+    cx: &App,
+) -> Option<PanelId> {
+    area.layout(placement)?.panels().find(|id| {
+        area.panel(*id)
+            .is_some_and(|panel| panel.panel_name(cx) == name)
+    })
+}
+
+pub fn any_named_panel(area: &DockArea, name: &str, cx: &App) -> bool {
+    ITEM_PLACEMENTS
+        .into_iter()
+        .any(|placement| named_panel(area, placement, name, cx).is_some())
+}
+
+pub fn is_region_empty(area: &DockArea, placement: DockPlacement) -> bool {
+    area.layout(placement)
+        .is_some_and(|tree| tree.panels().next().is_none())
 }
 
 pub fn first_center_active(area: &DockArea) -> Option<PanelId> {

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use argon_core::{Side, parse_patch};
+use argon_core::{Hunk, Side};
 
 use crate::review::patch_order;
 
@@ -10,16 +10,10 @@ pub struct DiffLines {
 }
 
 impl DiffLines {
-    pub fn from_patches<'a>(files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>) -> Self {
+    pub fn from_hunks<'a>(files: impl IntoIterator<Item = (&'a str, &'a [Hunk])>) -> Self {
         let files = files
             .into_iter()
-            .map(|(path, patch)| {
-                let lines = patch
-                    .and_then(|patch| parse_patch(patch).ok())
-                    .map(|hunks| patch_order(&hunks).into_keys().collect())
-                    .unwrap_or_default();
-                (path.to_owned(), lines)
-            })
+            .map(|(path, hunks)| (path.to_owned(), patch_order(hunks).into_keys().collect()))
             .collect();
         Self { files }
     }
@@ -39,7 +33,8 @@ mod tests {
 
     #[test]
     fn lines_inside_hunks_on_the_right_side_are_commentable() {
-        let lines = DiffLines::from_patches([("src/a.rs", Some(PATCH)), ("bin.png", None)]);
+        let hunks = argon_core::parse_patch(PATCH).unwrap();
+        let lines = DiffLines::from_hunks([("src/a.rs", hunks.as_slice()), ("bin.png", &[])]);
         assert!(lines.contains("src/a.rs", 11, Side::Right));
         assert!(lines.contains("src/a.rs", 11, Side::Left));
         assert!(lines.contains("src/a.rs", 10, Side::Right));

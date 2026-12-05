@@ -15,10 +15,10 @@ use super::protocol::{ClaudeLine, allow, deny, interrupt, parse_line, user_messa
 use crate::process::KillOnDropChild;
 use crate::registry::AgentSpec;
 use crate::session::{
-    AgentEvent, Command, DriverFuture, DriverRun, PermissionAnswer, PermissionAsk,
+    AgentEvent, Attachment, Command, DriverFuture, DriverRun, PermissionAnswer, PermissionAsk,
     PermissionDecision, PermissionReply, Ready, Result, STDERR_LINES, SessionError, Shared,
-    Started, StderrTail, decide_permission, explain_failure, session_grant_applies, start_tracked,
-    terminate, with_stderr,
+    Started, StderrTail, decide_permission, encode_images, explain_failure, session_grant_applies,
+    start_tracked, terminate, with_stderr,
 };
 use crate::util::{Resolved, read_line_lossy, resolve_command};
 
@@ -341,6 +341,7 @@ struct Session {
     turn_timeout: Duration,
     remaining: Duration,
     running_since: Option<Instant>,
+    subagent_steps: HashMap<String, u32>,
 }
 
 struct Inbox {
@@ -366,9 +367,9 @@ impl Session {
             };
             match wake {
                 Wake::Command(None | Some(Command::Shutdown)) => return Ok(true),
-                Wake::Command(Some(Command::Prompt(text))) => {
+                Wake::Command(Some(Command::Prompt { text, attachments })) => {
                     let paused = *awaiting.borrow();
-                    self.prompt(text, paused).await;
+                    self.prompt(text, attachments, paused).await;
                 }
                 Wake::Command(Some(Command::Cancel)) => self.cancel(),
                 Wake::Command(Some(Command::SetModel { model, reply })) => {
@@ -457,15 +458,22 @@ impl Session {
         }
     }
 
-    async fn prompt(&mut self, text: String, paused: bool) {
+    async fn prompt(&mut self, text: String, attachments: Vec<Attachment>, paused: bool) {
         if self.turns.in_turn() {
             self.shared.emit(AgentEvent::Error(BUSY_TURN.to_owned()));
             return;
         }
+        let images = match encode_images(&attachments).await {
+            Ok(images) => images,
+            Err(message) => {
+                self.shared.reject_prompt(message);
+                return;
+            }
+        };
         if self.process_exited() {
             self.on_exit(None).await;
         }
-        self.shared.begin_turn(&text);
+        self.shared.begin_turn_with(&text, &attachments);
         if let Err(error) = self.ensure_process() {
             let message = format!("não consegui iniciar o Claude: {error}");
             self.shared.fail(with_stderr(message, &self.shared));
@@ -474,7 +482,7 @@ impl Session {
         self.turns.start();
         self.remaining = self.turn_timeout;
         self.running_since = (!paused).then(Instant::now);
-        self.send(user_message(&text));
+        self.send(user_message(&text, &images));
     }
 
     fn cancel(&mut self) {
@@ -575,9 +583,26 @@ impl Session {
                 input,
             } => self.ask(request_id, tool_name, *ask, input),
             ClaudeLine::Events(events) => self.shared.emit_all(events),
+            ClaudeLine::Subagent { parent_id, titles } => self.on_subagent(parent_id, titles),
             ClaudeLine::ApiError(text) => self.turns.api_error(text),
             ClaudeLine::Ignore => {}
         }
+    }
+
+    fn on_subagent(&mut self, parent_id: String, titles: Vec<String>) {
+        let steps = self.subagent_steps.entry(parent_id.clone()).or_default();
+        let events = titles
+            .into_iter()
+            .map(|title| {
+                *steps += 1;
+                AgentEvent::SubagentProgress {
+                    parent_id: parent_id.clone(),
+                    title,
+                    steps: *steps,
+                }
+            })
+            .collect();
+        self.shared.emit_all(events);
     }
 
     fn on_init(&mut self, session_id: String, model: String) {
@@ -675,6 +700,7 @@ impl Session {
         };
         self.running_since = None;
         self.cancel_deadline = None;
+        self.subagent_steps.clear();
         match close {
             Close::Completed => self.shared.end_turn(END_TURN).await,
             Close::Cancelled => self.shared.end_turn(CANCELLED_REASON).await,
@@ -731,6 +757,7 @@ fn open(
         turn_timeout: run.options.turn_timeout,
         remaining: run.options.turn_timeout,
         running_since: None,
+        subagent_steps: HashMap::new(),
     })
 }
 

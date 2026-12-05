@@ -137,17 +137,69 @@ fn todo_write_becomes_plan() {
 }
 
 #[test]
-fn subagent_assistant_traffic_is_skipped() {
+fn subagent_text_and_thinking_are_skipped() {
     let parsed = line(json!({
         "type": "assistant",
         "message": {"content": [
             {"type": "text", "text": "dentro do subagente"},
-            tool_use("Bash", json!({"command": "ls"})),
+            {"type": "thinking", "thinking": "hmm"},
         ]},
         "parent_tool_use_id": "toolu_parent",
     }));
 
     assert_eq!(parsed, ClaudeLine::Ignore);
+}
+
+#[test]
+fn subagent_line_carries_a_title_per_tool_use() {
+    let parsed = line(json!({
+        "type": "assistant",
+        "message": {"content": [
+            {"type": "text", "text": "dentro do subagente"},
+            tool_use("Bash", json!({"command": "ls"})),
+            tool_use("Read", json!({"file_path": "src/a.rs"})),
+        ]},
+        "parent_tool_use_id": "toolu_parent",
+    }));
+
+    assert_eq!(
+        parsed,
+        ClaudeLine::Subagent {
+            parent_id: "toolu_parent".to_owned(),
+            titles: vec!["Bash: ls".to_owned(), "Read src/a.rs".to_owned()],
+        }
+    );
+}
+
+#[test]
+fn subagent_tool_results_are_ignored() {
+    let parsed = line(json!({
+        "type": "user",
+        "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_inner", "content": "ok"}
+        ]},
+        "parent_tool_use_id": "toolu_parent",
+    }));
+
+    assert_eq!(parsed, ClaudeLine::Ignore);
+}
+
+#[test]
+fn subagent_dispatch_becomes_a_subagent_tool_call() {
+    let parsed = line(assistant(json!([tool_use(
+        "Agent",
+        json!({"subagent_type": "ndk:reviewer", "description": "Review diff", "prompt": "p"}),
+    )])));
+
+    assert_eq!(
+        events(parsed),
+        vec![AgentEvent::ToolCall {
+            id: "toolu_1".to_owned(),
+            title: "ndk:reviewer \u{b7} Review diff".to_owned(),
+            kind: SUBAGENT_KIND.to_owned(),
+            status: ToolStatus::InProgress,
+        }]
+    );
 }
 
 #[test]
@@ -516,7 +568,8 @@ fn kind_for_maps_tool_names() {
         ("KillShell", "execute"),
         ("WebFetch", "fetch"),
         ("WebSearch", "fetch"),
-        ("Task", "other"),
+        ("Task", "subagent"),
+        ("Agent", "subagent"),
         ("mcp__server__tool", "other"),
     ];
 
@@ -555,8 +608,31 @@ fn title_uses_first_present_subject() {
         title("Grep", json!({"pattern": "x", "path": "src"})),
         "Grep src"
     );
-    assert_eq!(title("Task", json!({"description": "x"})), "Task");
     assert_eq!(title("Task", Value::Null), "Task");
+}
+
+#[test]
+fn subagent_title_composes_type_and_description() {
+    let title = |name: &str, input: Value| tool_title(name, &input);
+    assert_eq!(
+        title(
+            "Agent",
+            json!({"subagent_type": "Explore", "description": "Find usages"})
+        ),
+        "Explore \u{b7} Find usages"
+    );
+    assert_eq!(title("Task", json!({"description": "x"})), "x");
+    assert_eq!(title("Task", json!({"subagent_type": "Plan"})), "Plan");
+    assert_eq!(title("Agent", json!({"prompt": "p"})), "Agent");
+    assert_eq!(
+        title("Agent", json!({"description": "a\nb", "subagent_type": ""})),
+        "a b"
+    );
+    let long = "x".repeat(SUBJECT_LIMIT + 40);
+    assert_eq!(
+        title("Agent", json!({"description": long})).chars().count(),
+        SUBJECT_LIMIT
+    );
 }
 
 #[test]
@@ -577,12 +653,65 @@ fn title_replaces_line_breaks_with_spaces() {
 
 #[test]
 fn user_message_builds_user_line() {
-    let built = user_message("diga \"oi\"\nagora");
+    let built = user_message("diga \"oi\"\nagora", &[]);
 
     assert!(!built.contains('\n'));
     assert_eq!(
         parsed(&built),
         json!({"type": "user", "message": {"role": "user", "content": "diga \"oi\"\nagora"}})
+    );
+}
+
+#[test]
+fn user_message_without_images_keeps_the_plain_string_payload() {
+    assert_eq!(
+        user_message("oi", &[]),
+        r#"{"type":"user","message":{"role":"user","content":"oi"}}"#
+    );
+}
+
+#[test]
+fn user_message_with_images_puts_image_blocks_before_the_text() {
+    let images = [
+        EncodedImage {
+            media_type: "image/png".to_owned(),
+            data: "AAEC".to_owned(),
+        },
+        EncodedImage {
+            media_type: "image/jpeg".to_owned(),
+            data: "/9j/".to_owned(),
+        },
+    ];
+
+    let built = user_message("o que é isso?", &images);
+
+    assert!(!built.contains('\n'));
+    assert_eq!(
+        parsed(&built),
+        json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAEC"}},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/"}},
+                    {"type": "text", "text": "o que é isso?"},
+                ],
+            },
+        })
+    );
+}
+
+#[test]
+fn user_message_with_only_images_has_no_empty_text_block() {
+    let images = [EncodedImage {
+        media_type: "image/gif".to_owned(),
+        data: "R0lG".to_owned(),
+    }];
+
+    assert_eq!(
+        parsed(&user_message("", &images))["message"]["content"],
+        json!([{"type": "image", "source": {"type": "base64", "media_type": "image/gif", "data": "R0lG"}}])
     );
 }
 

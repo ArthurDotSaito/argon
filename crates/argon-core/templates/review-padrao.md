@@ -1,7 +1,7 @@
 +++
 name = "Review padrão"
 description = "Deep review da Nuria: requisito a requisito, análise de impacto nos chamadores (inclusive em outros repos), contrato e veredito."
-argon_template_version = 5
+argon_template_version = 6
 +++
 Revise o pull request #{{pr.number}} de {{pr.repo}} ({{pr.url}}).
 Base {{pr.base}} ← head @ {{pr.sha}}
@@ -135,7 +135,14 @@ Sem o subagente, rode o mesmo fluxo em sequência: um PR por vez, depois a integ
 - **Impacto:** uma tabela `símbolo → chamadores verificados (repo:arquivo:linha) → veredito`, seguida da lista do que não deu para verificar (nome montado em runtime, consumidor fora dos repositórios disponíveis, repositório indisponível).{% if members %} Uma tabela por PR.
 - **Integração:** o resultado do passe de integração, incluindo a ordem de merge e de deploy recomendada.{% endif %}
 - Achados como Crítico / Importante / Menor com `arquivo:linha`.
-- Um comentário sugerido para publicar no PR.
+
+Antes do bloco de achados, escreva o comentário sugerido para o PR{% if members %} de origem, {{pr.repo}}#{{pr.number}}, e não para os outros PRs do conjunto,{% endif %} dentro de um bloco cercado por quatro crases com a info string `argon-comment-{{nonce}}`. A primeira linha é o veredito (`verdict: approve`, `verdict: request_changes` ou `verdict: comment`); o restante é o comentário em markdown, pronto para publicar. Não repita o comentário fora do bloco.
+
+````argon-comment-{{nonce}}
+verdict: request_changes
+
+Texto do comentário em markdown.
+````
 
 Termine a resposta com um único bloco cercado por ```argon-findings-{{nonce}} contendo um array JSON (use `[]` se não houver achados). Severidade: Crítico → `"high"`, Importante → `"medium"`, Menor → `"low"`.
 

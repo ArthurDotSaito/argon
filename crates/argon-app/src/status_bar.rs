@@ -4,11 +4,11 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex,
 };
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
+    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
-use crate::agents::{Activity, SessionFilter, activity_label};
+use crate::agents::{Activity, ChatPillView, SessionFilter, activity_label};
 use crate::inbox::{InboxView, needs_you_status};
 use crate::workspace::{DockPosition, Workspace};
 
@@ -22,6 +22,7 @@ pub struct WorkspaceStatusBar {
     needs_you: usize,
     agents: Activity,
     update_label: Option<String>,
+    chat_pill: Option<Entity<ChatPillView>>,
 }
 
 impl WorkspaceStatusBar {
@@ -38,7 +39,13 @@ impl WorkspaceStatusBar {
             needs_you,
             agents,
             update_label,
+            chat_pill: None,
         }
+    }
+
+    pub fn chat_pill(mut self, pill: Option<Entity<ChatPillView>>) -> Self {
+        self.chat_pill = pill;
+        self
     }
 
     fn update_button(&self, label: String) -> Button {
@@ -87,7 +94,7 @@ fn status_item(icon: IconName, label: SharedString) -> impl IntoElement {
 }
 
 impl RenderOnce for WorkspaceStatusBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let toggles = h_flex().gap_0p5().children(
             self.docks
                 .iter()
@@ -138,6 +145,8 @@ impl RenderOnce for WorkspaceStatusBar {
                 })
         });
 
+        let chat = self.chat_pill.take();
+
         let version = match self.update_label.clone() {
             Some(label) => self.update_button(label).into_any_element(),
             None => div().child(VERSION).into_any_element(),
@@ -147,7 +156,13 @@ impl RenderOnce for WorkspaceStatusBar {
             .h(px(STATUS_BAR_HEIGHT))
             .py_0()
             .left(toggles)
-            .child(h_flex().gap_3().child(needs_you).children(agents))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(needs_you)
+                    .children(agents)
+                    .children(chat),
+            )
             .right(version)
     }
 }

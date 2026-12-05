@@ -1,4 +1,4 @@
-const HIDDEN_INFOS: [&str; 2] = ["argon-findings", "argon-plan"];
+const HIDDEN_INFOS: [&str; 3] = ["argon-findings", "argon-plan", "argon-comment"];
 
 fn fence(line: &str) -> Option<(usize, &str)> {
     let trimmed = line.trim_start();
@@ -48,6 +48,44 @@ mod tests {
     fn unterminated_block_hides_the_streaming_tail() {
         let text = "Achei 2 pontos.\n````argon-findings-n\n[{\"severity\":";
         assert_eq!(hide_output_blocks(text), "Achei 2 pontos.");
+    }
+
+    #[test]
+    fn comment_block_with_inner_code_fences_is_hidden() {
+        let text = "Veredito abaixo.
+
+````argon-comment-n
+verdict: comment
+
+Troque:
+```rust
+fn a() {}
+```
+````
+
+```argon-findings-n
+[]
+```
+Fim.";
+        assert_eq!(
+            hide_output_blocks(text),
+            "Veredito abaixo.
+
+
+Fim."
+        );
+    }
+
+    #[test]
+    fn unterminated_comment_block_hides_the_streaming_tail() {
+        let text = "Pronto.
+````argon-comment-n
+verdict: approve
+
+Texto
+```rust
+fn a()";
+        assert_eq!(hide_output_blocks(text), "Pronto.");
     }
 
     #[test]

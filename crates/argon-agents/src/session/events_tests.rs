@@ -193,6 +193,46 @@ fn permission_events_round_trip_through_json() {
 }
 
 #[test]
+fn subagent_progress_round_trips_under_its_own_tag() {
+    let event = AgentEvent::SubagentProgress {
+        parent_id: "toolu_1".into(),
+        title: "Read src/a.rs".into(),
+        steps: 3,
+    };
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        value,
+        json!({"type": "subagent_progress", "data": {"parent_id": "toolu_1", "title": "Read src/a.rs", "steps": 3}})
+    );
+    assert_eq!(serde_json::from_value::<AgentEvent>(value).unwrap(), event);
+}
+
+#[test]
+fn user_message_keeps_its_serialized_shape() {
+    let event = AgentEvent::UserMessage("revise".into());
+    assert_eq!(
+        serde_json::to_value(&event).unwrap(),
+        json!({"type": "user_message", "data": "revise"})
+    );
+}
+
+#[test]
+fn user_attachments_round_trip_under_their_own_tag() {
+    let event = AgentEvent::UserAttachments {
+        attachments: vec![Attachment {
+            path: "a/1-shot.png".into(),
+            media_type: "image/png".into(),
+        }],
+    };
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        value,
+        json!({"type": "user_attachments", "data": {"attachments": [{"path": "a/1-shot.png", "media_type": "image/png"}]}})
+    );
+    assert_eq!(serde_json::from_value::<AgentEvent>(value).unwrap(), event);
+}
+
+#[test]
 fn plan_draft_round_trips_under_its_own_tag() {
     let event = AgentEvent::PlanDraft {
         draft_id: 7,
@@ -241,4 +281,29 @@ fn rows_stored_before_the_permission_events_still_deserialize() {
     for row in old_rows {
         assert!(serde_json::from_str::<AgentEvent>(row).is_ok(), "{row}");
     }
+}
+
+#[test]
+fn review_comment_round_trips_under_its_own_tag() {
+    let event = AgentEvent::ReviewComment {
+        verdict: Some(argon_core::ReviewEvent::RequestChanges),
+        body: "Corrija o **bug**.".into(),
+    };
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        value,
+        json!({"type": "review_comment", "data": {"verdict": "REQUEST_CHANGES", "body": "Corrija o **bug**."}})
+    );
+    assert_eq!(serde_json::from_value::<AgentEvent>(value).unwrap(), event);
+
+    let without_verdict = AgentEvent::ReviewComment {
+        verdict: None,
+        body: "Ok.".into(),
+    };
+    let value = serde_json::to_value(&without_verdict).unwrap();
+    assert_eq!(value["data"]["verdict"], json!(null));
+    assert_eq!(
+        serde_json::from_value::<AgentEvent>(value).unwrap(),
+        without_verdict
+    );
 }

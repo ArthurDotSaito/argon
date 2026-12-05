@@ -1,3 +1,5 @@
+use argon_core::ChatLayout;
+
 pub(super) use crate::agents::permission_mode_hint;
 
 pub const ACCOUNTS: &str = "Contas";
@@ -135,6 +137,52 @@ pub const ONE_LIGHT: &str = "One Light";
 pub const SYSTEM: &str = "Sistema";
 pub const COMPACT: &str = "Compacta";
 pub const COMFORTABLE: &str = "Confortável";
+
+pub const CHAT: &str = "Chat do agente";
+pub const CHAT_HINT: &str = "Vale para todas as sessões e aplica na hora.";
+pub const CHAT_FONT: &str = "Fonte do texto";
+pub const CHAT_MONO_FONT: &str = "Fonte do código";
+pub const CHAT_SIZE: &str = "Tamanho";
+pub const CHAT_LINE_HEIGHT: &str = "Entrelinha";
+pub const CHAT_PREVIEW: &str = "Prévia";
+pub const CHAT_POSITION: &str = "Posição do chat";
+pub const CHAT_SIDE: &str = "Lado";
+pub const CHAT_DOCK_SIDE: &str = "Lado do dock";
+pub const CHAT_SEND_KEY: &str = "Enviar mensagem";
+pub const SEND_ENTER: &str = "Enter";
+pub const SEND_CTRL_ENTER: &str = "Ctrl+Enter";
+pub const SIDE_RIGHT: &str = "À direita";
+pub const SIDE_BOTTOM: &str = "Embaixo";
+pub const SIDE_TAB: &str = "Aba inteira";
+pub const SIDE_LEFT: &str = "À esquerda";
+pub const SEARCH_FONT: &str = "Buscar fonte";
+pub const LINE_NORMAL: &str = "Normal";
+pub const LINE_RELAXED: &str = "Ampla";
+pub const CHAT_PREVIEW_TEXT: &str = "O agente revisou o PR e sugere trocar `unwrap()` por um erro tratado antes do merge. Ajuste a fonte, o tamanho e a entrelinha até a leitura ficar confortável.";
+
+pub fn chat_layout(layout: ChatLayout) -> &'static str {
+    match layout {
+        ChatLayout::Side => "Você escolhe o lado (padrão)",
+        ChatLayout::Dock => "Dock recolhível",
+        ChatLayout::Focus => "Chat em foco, PR ao lado",
+        ChatLayout::Drawer => "Barra que expande",
+        ChatLayout::PrTab => "Aba Agente no PR",
+    }
+}
+
+pub fn default_font(family: &str) -> String {
+    format!("Padrão ({family})")
+}
+
+pub fn chat_size(zoom: u16, base_px: u32) -> String {
+    let tenths = base_px * u32::from(zoom) / 10;
+    let (whole, fraction) = (tenths / 10, tenths % 10);
+    if fraction == 0 {
+        format!("{zoom}% · {whole} px")
+    } else {
+        format!("{zoom}% · {whole},{fraction} px")
+    }
+}
 
 pub fn gh_login(host: &str) -> String {
     format!("gh auth login --hostname {host}")

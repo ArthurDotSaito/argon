@@ -11,6 +11,14 @@ fn backtick_run(line: &str) -> usize {
 }
 
 pub(crate) fn last_fenced_block(message: &str, info: &str) -> Option<String> {
+    scan(message, info, true)
+}
+
+pub(crate) fn last_closed_fenced_block(message: &str, info: &str) -> Option<String> {
+    scan(message, info, false)
+}
+
+fn scan(message: &str, info: &str, accept_unclosed: bool) -> Option<String> {
     let mut open: Option<OpenFence> = None;
     let mut last: Option<String> = None;
     for line in message.lines() {
@@ -36,7 +44,7 @@ pub(crate) fn last_fenced_block(message: &str, info: &str) -> Option<String> {
             }
         }
     }
-    if let Some(fence) = open.filter(|fence| fence.is_target) {
+    if let Some(fence) = open.filter(|fence| accept_unclosed && fence.is_target) {
         last = Some(fence.lines.join("\n"));
     }
     last

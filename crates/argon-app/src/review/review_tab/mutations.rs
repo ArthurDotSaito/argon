@@ -85,7 +85,20 @@ impl ReviewTab {
         self.open_composer(true, window, cx);
     }
 
-    fn open_composer(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn is_finish_open(&self) -> bool {
+        self.composer.is_some()
+    }
+
+    pub fn close_finish(&mut self, cx: &mut Context<Self>) {
+        self.collapse_composer(None, cx);
+    }
+
+    pub(super) fn open_composer(
+        &mut self,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if focus {
             self.focus_pending = false;
         }
@@ -156,6 +169,9 @@ impl ReviewTab {
                 }
             }
             DraftsEvent::Failed(error) => {
+                if !self.drafts.read(cx).is_loaded() {
+                    self.discard_pending_comment();
+                }
                 self.error = Some(error.clone());
                 cx.notify();
             }

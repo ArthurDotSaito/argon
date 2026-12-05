@@ -13,7 +13,7 @@ use super::stderr::StderrTail;
 use super::writer::{Op, SessionWriter};
 use super::{
     AgentSessionHandle, Command, Result, SessionContext, SessionError, SessionHandle,
-    SessionOptions,
+    SessionOptions, supports_images,
 };
 use crate::AgentEvent;
 use crate::Transport;
@@ -268,6 +268,7 @@ pub(super) async fn launch(
             shared,
             commands,
             done,
+            images: supports_images(spec.transport),
         },
     ))
 }
@@ -309,7 +310,7 @@ mod tests {
             let _ = run.ready.send(Ok(ready()));
             while let Some(command) = run.commands.recv().await {
                 match command {
-                    Command::Prompt(reply) => {
+                    Command::Prompt { text: reply, .. } => {
                         run.shared.begin_turn("planeje");
                         run.shared.emit(AgentEvent::MessageChunk(reply));
                         run.shared.end_turn("end_turn").await;

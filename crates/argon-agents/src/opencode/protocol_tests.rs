@@ -476,7 +476,7 @@ fn permission_title_truncates_action() {
         "permission": "x".repeat(500),
     }));
 
-    assert_eq!(ask.title, "x".repeat(120));
+    assert_eq!(ask.title, "x".repeat(SUBJECT_LIMIT));
 }
 
 #[test]
@@ -846,7 +846,7 @@ fn kind_table() {
         ("shell", "execute"),
         ("webfetch", "fetch"),
         ("websearch", "fetch"),
-        ("task", "other"),
+        ("task", "subagent"),
         ("todowrite", "other"),
         ("github_create_issue", "other"),
         ("", "other"),
@@ -894,13 +894,22 @@ fn title_without_subject_is_the_name() {
 }
 
 #[test]
+fn task_title_is_its_description() {
+    assert_eq!(
+        called_title("task", json!({"description": "Find usages", "prompt": "x"})),
+        "Find usages"
+    );
+    assert_eq!(called_title("task", json!({"description": " "})), "task");
+}
+
+#[test]
 fn title_subject_is_truncated_and_flattened() {
     let title = called_title(
         "bash",
-        json!({"command": format!("{}\nfim", "é".repeat(200))}),
+        json!({"command": format!("{}\nfim", "é".repeat(SUBJECT_LIMIT + 80))}),
     );
 
-    assert_eq!(title, format!("bash: {}", "é".repeat(120)));
+    assert_eq!(title, format!("bash: {}", "é".repeat(SUBJECT_LIMIT)));
     assert_eq!(
         called_title("bash", json!({"command": "a\r\nb"})),
         "bash: a  b"
@@ -917,7 +926,7 @@ fn create_session_body_shape() {
 
 #[test]
 fn prompt_body_shape() {
-    assert_eq!(prompt_body("oi"), json!({"text": "oi"}));
+    assert_eq!(prompt_body("oi", &[]), json!({"text": "oi"}));
 }
 
 #[test]
@@ -1088,4 +1097,23 @@ fn split_model_keeps_extra_slashes_in_model_id() {
 #[test]
 fn split_model_without_slash_is_none() {
     assert_eq!(split_model("glm-5.3"), None);
+}
+
+#[test]
+fn prompt_body_sends_images_as_data_url_files() {
+    let images = [(
+        "1-shot.png".to_owned(),
+        EncodedImage {
+            media_type: "image/png".to_owned(),
+            data: "AAEC".to_owned(),
+        },
+    )];
+
+    assert_eq!(
+        prompt_body("veja", &images),
+        json!({
+            "text": "veja",
+            "files": [{"uri": "data:image/png;base64,AAEC", "name": "1-shot.png"}],
+        })
+    );
 }

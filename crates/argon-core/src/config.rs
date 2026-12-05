@@ -263,6 +263,131 @@ pub struct AppearanceCfg {
     pub pr_panel: PanelState,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChatLineHeight {
+    Compact,
+    #[default]
+    Normal,
+    Relaxed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatLayout {
+    #[default]
+    Side,
+    Dock,
+    Focus,
+    Drawer,
+    PrTab,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSide {
+    #[default]
+    Right,
+    Bottom,
+    Tab,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatDockSide {
+    #[default]
+    Right,
+    Left,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSendKey {
+    #[default]
+    Enter,
+    CtrlEnter,
+}
+
+pub const CHAT_ZOOM_MIN: u16 = 80;
+pub const CHAT_ZOOM_MAX: u16 = 160;
+pub const CHAT_ZOOM_STEP: u16 = 10;
+pub const CHAT_ZOOM_DEFAULT: u16 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatCfg {
+    #[serde(deserialize_with = "lenient_string")]
+    pub font_family: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub mono_font_family: String,
+    #[serde(deserialize_with = "lenient_zoom")]
+    pub zoom: u16,
+    #[serde(deserialize_with = "lenient_enum")]
+    pub line_height: ChatLineHeight,
+    #[serde(deserialize_with = "lenient_enum")]
+    pub layout: ChatLayout,
+    #[serde(deserialize_with = "lenient_enum")]
+    pub side: ChatSide,
+    #[serde(deserialize_with = "lenient_enum")]
+    pub dock_side: ChatDockSide,
+    #[serde(deserialize_with = "lenient_enum")]
+    pub send_key: ChatSendKey,
+}
+
+impl Default for ChatCfg {
+    fn default() -> Self {
+        Self {
+            font_family: String::new(),
+            mono_font_family: String::new(),
+            zoom: CHAT_ZOOM_DEFAULT,
+            line_height: ChatLineHeight::default(),
+            layout: ChatLayout::default(),
+            side: ChatSide::default(),
+            dock_side: ChatDockSide::default(),
+            send_key: ChatSendKey::default(),
+        }
+    }
+}
+
+impl ChatCfg {
+    pub fn zoom(&self) -> u16 {
+        let clamped = self.zoom.clamp(CHAT_ZOOM_MIN, CHAT_ZOOM_MAX);
+        let snapped = (clamped + CHAT_ZOOM_STEP / 2) / CHAT_ZOOM_STEP * CHAT_ZOOM_STEP;
+        snapped.clamp(CHAT_ZOOM_MIN, CHAT_ZOOM_MAX)
+    }
+
+    pub fn zoomed(&self, steps: i16) -> u16 {
+        let moved = i32::from(self.zoom()) + i32::from(steps) * i32::from(CHAT_ZOOM_STEP);
+        let clamped = moved.clamp(i32::from(CHAT_ZOOM_MIN), i32::from(CHAT_ZOOM_MAX));
+        u16::try_from(clamped).unwrap_or(CHAT_ZOOM_DEFAULT)
+    }
+}
+
+fn lenient_string<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(match value {
+        toml::Value::String(text) => text,
+        _ => String::new(),
+    })
+}
+
+fn lenient_zoom<'de, D>(deserializer: D) -> std::result::Result<u16, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(match value {
+        toml::Value::Integer(zoom) => {
+            u16::try_from(zoom.clamp(0, i64::from(u16::MAX))).unwrap_or(CHAT_ZOOM_DEFAULT)
+        }
+        _ => CHAT_ZOOM_DEFAULT,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationsCfg {
@@ -316,6 +441,7 @@ pub struct Config {
     pub review: ReviewCfg,
     pub appearance: AppearanceCfg,
     pub notifications: NotificationsCfg,
+    pub chat: ChatCfg,
 }
 
 impl Config {
@@ -440,6 +566,16 @@ mod tests {
             notifications: NotificationsCfg {
                 needs_you: false,
                 agent_events: false,
+            },
+            chat: ChatCfg {
+                font_family: "Georgia".into(),
+                mono_font_family: "Cascadia Mono".into(),
+                zoom: 120,
+                line_height: ChatLineHeight::Relaxed,
+                layout: ChatLayout::PrTab,
+                side: ChatSide::Bottom,
+                dock_side: ChatDockSide::Left,
+                send_key: ChatSendKey::CtrlEnter,
             },
         }
     }
@@ -777,6 +913,162 @@ mod tests {
         assert!(text.contains("pr_panel = \"collapsed\""));
         let parsed: Config = toml::from_str(&text).unwrap();
         assert_eq!(parsed.appearance.pr_panel, PanelState::Collapsed);
+    }
+
+    #[test]
+    fn chat_defaults_round_trip_through_toml() {
+        let config = Config::default();
+        assert_eq!(config.chat.zoom, CHAT_ZOOM_DEFAULT);
+        assert_eq!(config.chat.line_height, ChatLineHeight::Normal);
+        assert!(config.chat.font_family.is_empty());
+        assert!(config.chat.mono_font_family.is_empty());
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("[chat]"), "{text}");
+        let parsed: Config = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.chat, ChatCfg::default());
+    }
+
+    #[test]
+    fn unknown_chat_line_height_falls_back_to_normal() {
+        let text = "[chat]\nline_height = \"huge\"\nzoom = 120\n";
+        let parsed: Config = toml::from_str(text).unwrap();
+        assert_eq!(parsed.chat.line_height, ChatLineHeight::Normal);
+        assert_eq!(parsed.chat.zoom, 120);
+        let parsed: Config = toml::from_str("[chat]\nline_height = \"relaxed\"\n").unwrap();
+        assert_eq!(parsed.chat.line_height, ChatLineHeight::Relaxed);
+    }
+
+    #[test]
+    fn chat_position_defaults_to_side_right() {
+        let chat = ChatCfg::default();
+        assert_eq!(chat.layout, ChatLayout::Side);
+        assert_eq!(chat.side, ChatSide::Right);
+        assert_eq!(chat.dock_side, ChatDockSide::Right);
+    }
+
+    #[test]
+    fn chat_position_round_trips_in_snake_case() {
+        let config = Config {
+            chat: ChatCfg {
+                layout: ChatLayout::PrTab,
+                side: ChatSide::Tab,
+                dock_side: ChatDockSide::Bottom,
+                ..ChatCfg::default()
+            },
+            ..Config::default()
+        };
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("layout = \"pr_tab\""), "{text}");
+        assert!(text.contains("side = \"tab\""), "{text}");
+        assert!(text.contains("dock_side = \"bottom\""), "{text}");
+        let parsed: Config = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.chat, config.chat);
+    }
+
+    #[test]
+    fn unknown_chat_position_falls_back_to_defaults() {
+        let text = "[chat]\nlayout = \"floating\"\nside = 3\ndock_side = \"top\"\nzoom = 120\n\n[sync]\ninterval_secs = 10\n";
+        let parsed: Config = toml::from_str(text).unwrap();
+        assert_eq!(parsed.chat.layout, ChatLayout::Side);
+        assert_eq!(parsed.chat.side, ChatSide::Right);
+        assert_eq!(parsed.chat.dock_side, ChatDockSide::Right);
+        assert_eq!(parsed.chat.zoom, 120);
+        assert_eq!(parsed.sync.interval_secs, 10);
+        let parsed: Config =
+            toml::from_str("[chat]\nlayout = \"dock\"\ndock_side = \"left\"\n").unwrap();
+        assert_eq!(parsed.chat.layout, ChatLayout::Dock);
+        assert_eq!(parsed.chat.dock_side, ChatDockSide::Left);
+    }
+
+    #[test]
+    fn chat_send_key_defaults_to_enter_and_round_trips() {
+        assert_eq!(ChatCfg::default().send_key, ChatSendKey::Enter);
+        let config = Config {
+            chat: ChatCfg {
+                send_key: ChatSendKey::CtrlEnter,
+                ..ChatCfg::default()
+            },
+            ..Config::default()
+        };
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("send_key = \"ctrl_enter\""), "{text}");
+        let parsed: Config = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.chat, config.chat);
+    }
+
+    #[test]
+    fn missing_or_unknown_chat_send_key_falls_back_to_enter() {
+        let parsed: Config = toml::from_str("[chat]\nzoom = 120\n").unwrap();
+        assert_eq!(parsed.chat.send_key, ChatSendKey::Enter);
+        let parsed: Config =
+            toml::from_str("[chat]\nsend_key = \"alt_enter\"\nzoom = 120\n").unwrap();
+        assert_eq!(parsed.chat.send_key, ChatSendKey::Enter);
+        assert_eq!(parsed.chat.zoom, 120);
+    }
+
+    #[test]
+    fn non_string_chat_families_fall_back_to_empty() {
+        let text = "[chat]
+font_family = 5
+mono_font_family = true
+zoom = 120
+";
+        let parsed: Config = toml::from_str(text).unwrap();
+        assert!(parsed.chat.font_family.is_empty());
+        assert!(parsed.chat.mono_font_family.is_empty());
+        assert_eq!(parsed.chat.zoom, 120);
+        let parsed: Config = toml::from_str(
+            "[chat]
+font_family = \"Georgia\"
+",
+        )
+        .unwrap();
+        assert_eq!(parsed.chat.font_family, "Georgia");
+    }
+
+    #[test]
+    fn chat_zoom_is_clamped_and_snapped() {
+        let zoom = |zoom| ChatCfg {
+            zoom,
+            ..ChatCfg::default()
+        };
+        assert_eq!(zoom(0).zoom(), CHAT_ZOOM_MIN);
+        assert_eq!(zoom(500).zoom(), CHAT_ZOOM_MAX);
+        assert_eq!(zoom(u16::MAX).zoom(), CHAT_ZOOM_MAX);
+        assert_eq!(zoom(114).zoom(), 110);
+        assert_eq!(zoom(115).zoom(), 120);
+        assert_eq!(zoom(100).zoom(), 100);
+        for text in ["zoom = 500", "zoom = -5", "zoom = 99999", "zoom = \"big\""] {
+            let parsed: Config = toml::from_str(&format!("[chat]\n{text}\n")).unwrap();
+            let read = parsed.chat.zoom();
+            assert!((CHAT_ZOOM_MIN..=CHAT_ZOOM_MAX).contains(&read), "{text}");
+        }
+    }
+
+    #[test]
+    fn chat_zoomed_stops_at_both_ends() {
+        let zoom = |zoom| ChatCfg {
+            zoom,
+            ..ChatCfg::default()
+        };
+        assert_eq!(zoom(100).zoomed(1), 110);
+        assert_eq!(zoom(100).zoomed(-2), 80);
+        assert_eq!(zoom(150).zoomed(1), CHAT_ZOOM_MAX);
+        assert_eq!(zoom(CHAT_ZOOM_MAX).zoomed(1), CHAT_ZOOM_MAX);
+        assert_eq!(zoom(CHAT_ZOOM_MIN).zoomed(-1), CHAT_ZOOM_MIN);
+        assert_eq!(zoom(0).zoomed(-3), CHAT_ZOOM_MIN);
+        assert_eq!(zoom(500).zoomed(i16::MAX), CHAT_ZOOM_MAX);
+        assert_eq!(zoom(500).zoomed(i16::MIN), CHAT_ZOOM_MIN);
+    }
+
+    #[test]
+    fn config_without_chat_section_loads_defaults() {
+        let dir = TempDir::new("no-chat");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[appearance]\ntheme = \"one-light\"\n").unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.chat, ChatCfg::default());
+        assert_eq!(config.appearance.theme, ThemeChoice::OneLight);
     }
 
     #[test]

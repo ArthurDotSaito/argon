@@ -27,6 +27,7 @@ pub fn session_status(status: CardStatus) -> &'static str {
 pub const OPEN_ON_GITHUB: &str = "Abrir no GitHub";
 pub const OPEN_ISSUE: &str = "Abrir a issue";
 pub const REFRESH: &str = "Atualizar";
+pub const REVIEW_UNAVAILABLE: &str = "Não foi possível abrir o review deste PR";
 pub const COLLAPSE_PANEL: &str = "Recolher painel";
 pub const SHOW_PANEL: &str = "Mostrar painel";
 pub const MERGE: &str = "Merge";
@@ -82,6 +83,8 @@ pub const TAB_OVERVIEW: &str = "Visão geral";
 pub const TAB_COMMITS: &str = "Commits";
 pub const TAB_CHECKS: &str = "Checks";
 pub const TAB_FILES: &str = "Arquivos";
+pub const TAB_AGENT: &str = "Agente";
+pub const NO_AGENT_SESSIONS: &str = "Nenhuma sessão de agente neste PR.";
 
 pub const SEPARATOR: &str = "·";
 

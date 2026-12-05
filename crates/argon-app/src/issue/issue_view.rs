@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use argon_core::{Issue, PrKey, SubjectKind};
+use argon_core::{ChatLayout, Issue, IssueState, PrKey, SubjectKind};
 use argon_github::IssueDetail;
 use argon_store::PlanDraft;
 use chrono::{DateTime, Utc};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
@@ -18,7 +19,10 @@ use super::header::header;
 use super::labels;
 use super::tabs::IssueTab;
 use super::timeline::Timeline;
+use crate::agents::chat_layout::{self, current_layout};
+use crate::agents::{AGENT_PLAN, ISSUE_KINDS, SubjectAgent, SubjectAgentEvent, agent_empty_state};
 use crate::center::ContentOrigin;
+use crate::config_watch::{self, ConfigChanged};
 use crate::inbox::{ISSUE_FALLBACK_TITLE, InboxModel};
 use crate::keymap::ISSUE_VIEW_CONTEXT;
 use crate::pr::{self, CONTENT_MAX_WIDTH, Composer, ComposerEvent};
@@ -54,8 +58,9 @@ pub struct IssueView {
     pub(super) plans_task: Option<Task<()>>,
     pub(super) linked_scroll: ScrollHandle,
     pub(super) sub_scroll: ScrollHandle,
+    pub(super) agent: Entity<SubjectAgent>,
     scroll: ScrollHandle,
-    focus_handle: FocusHandle,
+    pub(super) focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -69,7 +74,20 @@ impl IssueView {
     ) -> Self {
         let composer = cx.new(|cx| Composer::new(key.clone(), SubjectKind::Issue, window, cx));
         let drafts = DraftsBus::global(cx);
+        let agent = cx.new(|cx| SubjectAgent::new(key.clone(), &ISSUE_KINDS, cx));
         let subscriptions = vec![
+            cx.observe(&agent, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&agent, window, |this, _, event, window, cx| {
+                if let SubjectAgentEvent::Collapsed = event {
+                    this.focus_handle.focus(window, cx);
+                }
+            }),
+            cx.subscribe(
+                &config_watch::entity(cx),
+                |this, _, event: &ConfigChanged, cx| {
+                    this.apply_layout(chat_layout::effective(&event.0.chat), cx)
+                },
+            ),
             cx.subscribe(&drafts, |this, _, event: &DraftsChanged, cx| {
                 if event.pr == this.key {
                     this.reload_plans(cx);
@@ -108,6 +126,7 @@ impl IssueView {
             plans_task: None,
             linked_scroll: ScrollHandle::new(),
             sub_scroll: ScrollHandle::new(),
+            agent,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -128,6 +147,92 @@ impl IssueView {
 
     fn retry_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
         pr::retry_button(id).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reload(cx)))
+    }
+
+    pub fn show_session(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_session(session_id, true, window, cx);
+    }
+
+    pub fn reveal_session(
+        &mut self,
+        session_id: &str,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drawer = current_layout(cx) == ChatLayout::Drawer;
+        if !drawer {
+            self.set_tab(IssueTab::Agent, cx);
+        }
+        self.agent.update(cx, |agent, cx| {
+            agent.select(session_id, cx);
+            if drawer {
+                agent.open_drawer(cx);
+            }
+            if focus {
+                agent.focus_chat(window, cx);
+            }
+        });
+    }
+
+    pub fn release_session(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let released = self.agent.update(cx, |agent, cx| agent.release(cx));
+        self.leave_agent_tab(cx);
+        released
+    }
+
+    fn leave_agent_tab(&mut self, cx: &mut Context<Self>) {
+        if self.tab == IssueTab::Agent {
+            self.tab = IssueTab::Conversation;
+            cx.notify();
+        }
+    }
+
+    fn apply_layout(&mut self, layout: ChatLayout, cx: &mut Context<Self>) {
+        let active = self.agent.read(cx).is_active();
+        self.agent
+            .update(cx, |agent, cx| agent.set_layout(layout, cx));
+        match layout {
+            ChatLayout::PrTab => {
+                if active {
+                    self.set_tab(IssueTab::Agent, cx);
+                }
+            }
+            ChatLayout::Drawer => {
+                self.leave_agent_tab(cx);
+                if active {
+                    self.agent.update(cx, |agent, cx| agent.open_drawer(cx));
+                }
+            }
+            ChatLayout::Side | ChatLayout::Dock | ChatLayout::Focus => {
+                self.leave_agent_tab(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn is_showing_session(&self, session_id: &str, cx: &App) -> bool {
+        self.agent.read(cx).is_showing(session_id)
+    }
+
+    fn agent_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let can_plan = self
+            .issue()
+            .is_some_and(|issue| issue.state == IssueState::Open);
+        let plan =
+            can_plan.then(|| {
+                Button::new("issue-agent-empty-plan")
+                    .icon(Icon::new(IconName::Sparkles))
+                    .label(AGENT_PLAN)
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_agent_plan(window, cx)
+                    }))
+            });
+        let empty = agent_empty_state(labels::NO_AGENT_SESSIONS, plan, cx);
+        self.agent
+            .update(cx, |agent, cx| agent.tab_body(empty, window, cx))
     }
 
     pub(super) fn viewer_login(&self, cx: &App) -> Option<SharedString> {
@@ -162,11 +267,18 @@ impl IssueView {
         &self,
         detail: Option<&IssueDetail>,
         now: DateTime<Utc>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let tab = self.visible_tab(cx);
+        if tab == IssueTab::Agent {
+            return self.agent_body(window, cx);
+        }
         if let Some(detail) = detail {
-            return match self.visible_tab() {
-                IssueTab::Conversation => self.conversation(detail, now, cx).into_any_element(),
+            return match tab {
+                IssueTab::Conversation | IssueTab::Agent => {
+                    self.conversation(detail, now, cx).into_any_element()
+                }
                 IssueTab::LinkedPrs => self.linked_prs(detail, now, cx).into_any_element(),
                 IssueTab::SubIssues => self.sub_issues(detail, cx).into_any_element(),
             };
@@ -242,11 +354,19 @@ impl Render for IssueView {
         let action_banner = self.action_banner(cx);
         let plan_banner = self.plan_banner(cx);
         let tab_bar = self.tab_bar(cx);
-        let body = self.body(detail.as_deref(), now, cx);
+        let body = self.body(detail.as_deref(), now, window, cx);
+        let (drawer, probe) = if current_layout(cx) == ChatLayout::Drawer {
+            self.agent.update(cx, |agent, cx| {
+                (agent.drawer(window, cx), Some(agent.height_probe(cx)))
+            })
+        } else {
+            (None, None)
+        };
         let theme = cx.theme();
         v_flex()
             .key_context(ISSUE_VIEW_CONTEXT)
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full()
             .bg(theme.background)
             .child(head)
@@ -261,5 +381,7 @@ impl Render for IssueView {
                     .child(tab_bar),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .children(drawer)
+            .children(probe)
     }
 }

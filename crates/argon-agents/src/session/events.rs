@@ -1,9 +1,12 @@
-use argon_core::{Finding, PermissionMode};
+use argon_core::{Finding, PermissionMode, ReviewEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::attachment::Attachment;
 use crate::registry::ModelInfo;
 use crate::util::json_text;
+
+pub const SUBAGENT_KIND: &str = "subagent";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +54,9 @@ pub struct PendingPermission {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum AgentEvent {
     UserMessage(String),
+    UserAttachments {
+        attachments: Vec<Attachment>,
+    },
     MessageChunk(String),
     ThoughtChunk(String),
     ToolCall {
@@ -65,6 +71,11 @@ pub enum AgentEvent {
         output: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+    },
+    SubagentProgress {
+        parent_id: String,
+        title: String,
+        steps: u32,
     },
     Plan(Vec<String>),
     PermissionRequest {
@@ -83,6 +94,10 @@ pub enum AgentEvent {
     Findings {
         findings: Vec<SavedFinding>,
         skipped: Vec<String>,
+    },
+    ReviewComment {
+        verdict: Option<ReviewEvent>,
+        body: String,
     },
     PlanDraft {
         draft_id: i64,
