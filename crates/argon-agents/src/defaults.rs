@@ -89,11 +89,11 @@ const MODEL_OPTION: ModelSelection = ModelSelection::AcpConfigOption { config_id
 const CLAUDE_MODELS: &[KnownModel] = &[
     KnownModel {
         id: "default",
-        label: "Default (Opus 5.5)",
+        label: "Default (Opus 5.6)",
     },
     KnownModel {
         id: "opus",
-        label: "Opus 5.5",
+        label: "Opus 5.6",
     },
     KnownModel {
         id: "fable",
@@ -101,7 +101,7 @@ const CLAUDE_MODELS: &[KnownModel] = &[
     },
     KnownModel {
         id: "sonnet",
-        label: "Sonnet 5.5",
+        label: "Sonnet 5.6",
     },
     KnownModel {
         id: "haiku",
@@ -110,6 +110,14 @@ const CLAUDE_MODELS: &[KnownModel] = &[
     KnownModel {
         id: "claude-fable-5-1",
         label: "Fable 5.1",
+    },
+    KnownModel {
+        id: "claude-opus-5-5",
+        label: "Opus 5.5",
+    },
+    KnownModel {
+        id: "claude-sonnet-5-5",
+        label: "Sonnet 5.5",
     },
     KnownModel {
         id: "claude-haiku-4-5-20251001",
@@ -151,8 +159,16 @@ const CLAUDE_MODELS: &[KnownModel] = &[
 
 const COMMAND_CODE_MODELS: &[KnownModel] = &[
     KnownModel {
+        id: "claude-sonnet-5-6",
+        label: "Claude Sonnet 5.6",
+    },
+    KnownModel {
         id: "claude-sonnet-5-5",
         label: "Claude Sonnet 5.5",
+    },
+    KnownModel {
+        id: "claude-opus-5-6",
+        label: "Claude Opus 5.6",
     },
     KnownModel {
         id: "claude-opus-5-5",
