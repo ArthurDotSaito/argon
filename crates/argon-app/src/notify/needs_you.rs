@@ -84,6 +84,9 @@ fn shorten(title: &str) -> String {
 fn reason_text(reason: &Reason) -> String {
     match reason {
         Reason::ReviewRequestedBy(login) => format!("{login} pediu sua review"),
+        Reason::ReviewRequestedAgainBy(login) => format!("{login} pediu nova review"),
+        Reason::MentionedAfterReviewBy(login) => format!("{login} mencionou você após a review"),
+        Reason::FixedAfterReviewBy(login) => format!("{login} corrigiu e comentou"),
         Reason::AssignedBy(_) => "atribuído a você".to_string(),
         Reason::ChangesRequestedBy(login) => format!("{login} pediu mudanças"),
         Reason::WaitingOn(_) => "aguardando review".to_string(),
@@ -113,6 +116,27 @@ mod tests {
             title,
             &Reason::ReviewRequestedBy("ana".to_string()),
         )
+    }
+
+    #[test]
+    fn re_review_reasons_say_what_the_author_did() {
+        let cases = [
+            (
+                Reason::ReviewRequestedAgainBy("ana".into()),
+                "ana pediu nova review",
+            ),
+            (
+                Reason::MentionedAfterReviewBy("ana".into()),
+                "ana mencionou você após a review",
+            ),
+            (
+                Reason::FixedAfterReviewBy("ana".into()),
+                "ana corrigiu e comentou",
+            ),
+        ];
+        for (reason, expected) in cases {
+            assert_eq!(reason_text(&reason), expected);
+        }
     }
 
     fn issue_entry(id: &str, number: u64, title: &str, reason: &Reason) -> NeedsYouEntry {

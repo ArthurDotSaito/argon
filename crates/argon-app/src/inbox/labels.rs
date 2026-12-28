@@ -90,6 +90,7 @@ pub fn view_title(view: InboxView) -> &'static str {
     match view {
         InboxView::Inbox => "Inbox",
         InboxView::NeedsYou => "Needs you",
+        InboxView::ReReview => "Re-review",
         InboxView::YourPrs => "Your PRs",
         InboxView::WaitingOnOthers => "Waiting on others",
         InboxView::ChangesRequested => "Changes requested",
@@ -113,7 +114,8 @@ pub fn empty_view(view: InboxView, kind: KindFilter) -> &'static str {
         | InboxView::IssuesMentioned
         | InboxView::IssuesAuthored
         | InboxView::IssuesParticipating => EMPTY_ISSUE_VIEW,
-        InboxView::YourPrs
+        InboxView::ReReview
+        | InboxView::YourPrs
         | InboxView::WaitingOnOthers
         | InboxView::ChangesRequested
         | InboxView::ReadyToMerge
@@ -196,6 +198,11 @@ pub fn short_repo_ref(repo: &str, number: u64) -> String {
 pub fn reason_line(reason: &Reason, now: DateTime<Utc>, updated_at: DateTime<Utc>) -> String {
     match reason {
         Reason::ReviewRequestedBy(login) => format!("{login} pediu sua review"),
+        Reason::ReviewRequestedAgainBy(login) => format!("{login} pediu nova review"),
+        Reason::MentionedAfterReviewBy(login) => {
+            format!("{login} mencionou você após a review")
+        }
+        Reason::FixedAfterReviewBy(login) => format!("{login} corrigiu e comentou"),
         Reason::AssignedBy(_) => "Atribuído a você".to_string(),
         Reason::ChangesRequestedBy(login) => format!("{login} pediu mudanças"),
         Reason::WaitingOn(reviewers) => {
@@ -220,6 +227,9 @@ pub fn reason_line(reason: &Reason, now: DateTime<Utc>, updated_at: DateTime<Utc
 pub fn reason_tone(reason: &Reason) -> Tone {
     match reason {
         Reason::ReviewRequestedBy(_)
+        | Reason::ReviewRequestedAgainBy(_)
+        | Reason::MentionedAfterReviewBy(_)
+        | Reason::FixedAfterReviewBy(_)
         | Reason::AssignedBy(_)
         | Reason::IssueAssigned
         | Reason::Mentioned => Tone::Action,
@@ -266,6 +276,7 @@ mod tests {
     #[test]
     fn pr_views_are_empty_with_the_pr_text() {
         for view in [
+            InboxView::ReReview,
             InboxView::YourPrs,
             InboxView::WaitingOnOthers,
             InboxView::ChangesRequested,
@@ -340,9 +351,29 @@ mod tests {
     }
 
     #[test]
+    fn re_review_reason_lines_say_what_the_author_did() {
+        let line = |reason| reason_line(&reason, Utc::now(), Utc::now());
+        assert_eq!(
+            line(Reason::ReviewRequestedAgainBy("ana".into())),
+            "ana pediu nova review"
+        );
+        assert_eq!(
+            line(Reason::MentionedAfterReviewBy("ana".into())),
+            "ana mencionou você após a review"
+        );
+        assert_eq!(
+            line(Reason::FixedAfterReviewBy("ana".into())),
+            "ana corrigiu e comentou"
+        );
+    }
+
+    #[test]
     fn reason_tone_maps_every_reason() {
         let cases = [
             (Reason::ReviewRequestedBy("a".into()), Tone::Action),
+            (Reason::ReviewRequestedAgainBy("a".into()), Tone::Action),
+            (Reason::MentionedAfterReviewBy("a".into()), Tone::Action),
+            (Reason::FixedAfterReviewBy("a".into()), Tone::Action),
             (Reason::AssignedBy(None), Tone::Action),
             (Reason::CiFailed, Tone::Danger),
             (Reason::Conflict, Tone::Danger),

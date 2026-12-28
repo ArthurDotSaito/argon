@@ -3,7 +3,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use argon_core::{DEFAULT_HOST, Involvement, Issue, SubjectKind, is_mention_candidate};
+use argon_core::{
+    DEFAULT_HOST, FollowUp, Involvement, Issue, PullRequest, SubjectKind, is_follow_up_candidate,
+    is_mention_candidate,
+};
 use argon_github::{
     Account, Fetched, GithubClient, GithubError, OrgFetch, Viewer, discover_accounts, token_for,
 };
@@ -263,11 +266,14 @@ impl SyncLoop {
         }
         let fetched = Instant::now();
         let Fetched {
-            items: prs, kept, ..
+            items: mut prs,
+            kept,
+            ..
         } = match session.client.fetch_important(window).await {
             Ok(fetched) => fetched,
             Err(error) => return Step::Done(self.report(&account.host, error)),
         };
+        self.check_follow_ups(session, &mut prs).await;
         let hydrated = prs.len();
         let host = account.host.clone();
         let saved = self
@@ -286,6 +292,59 @@ impl SyncLoop {
         );
         self.emit(SyncEvent::Partial);
         Step::Important(kept)
+    }
+
+    async fn check_follow_ups(&self, session: &Session, prs: &mut [PullRequest]) {
+        let account = &session.account;
+        let candidates: Vec<String> = prs
+            .iter()
+            .filter(|pr| is_follow_up_candidate(pr, &account.login))
+            .map(|pr| pr.id.0.clone())
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let checked = session
+            .client
+            .review_follow_ups(&candidates, &account.login)
+            .await;
+        let found = match checked {
+            Ok(found) => found,
+            Err(error) => {
+                warn!(host = %account.host, %error, "review follow up check failed");
+                self.stored_follow_ups(&account.host, &candidates).await
+            }
+        };
+        info!(
+            host = %account.host,
+            candidates = candidates.len(),
+            found = found.len(),
+            "review follow ups checked"
+        );
+        apply_follow_ups(prs, &found);
+    }
+
+    async fn stored_follow_ups(
+        &self,
+        host: &str,
+        candidates: &[String],
+    ) -> HashMap<String, FollowUp> {
+        let owned = host.to_string();
+        let stored = self
+            .worker
+            .store
+            .call(move |store| store.stored_follow_ups(&owned))
+            .await;
+        match flatten(stored) {
+            Ok(mut stored) => {
+                stored.retain(|id, _| candidates.contains(id));
+                stored
+            }
+            Err(error) => {
+                warn!(host, %error, "failed to read stored review follow ups");
+                HashMap::new()
+            }
+        }
     }
 
     async fn sync_host(
@@ -877,6 +936,12 @@ fn apply_mentions(issues: &mut [Issue], mentions: &HashMap<String, DateTime<Utc>
     }
 }
 
+fn apply_follow_ups(prs: &mut [PullRequest], found: &HashMap<String, FollowUp>) {
+    for pr in prs {
+        pr.follow_up = found.get(&pr.id.0).copied();
+    }
+}
+
 fn combine_orgs_with_more(pr: &[String], issue: &[String]) -> Vec<String> {
     let mut combined: Vec<String> = Vec::with_capacity(pr.len() + issue.len());
     for org in pr.iter().chain(issue) {
@@ -935,6 +1000,23 @@ mod tests {
         assert!(hydration_outdated(Some(HYDRATION_VERSION + 1)));
         assert!(hydration_outdated(Some(0)));
         assert!(!hydration_outdated(Some(HYDRATION_VERSION)));
+    }
+
+    #[test]
+    fn follow_ups_are_set_on_the_prs_found_and_cleared_on_the_others() {
+        let pr = |id: &str, follow_up| PullRequest {
+            follow_up,
+            ..argon_core::fixtures::pr_on("github.com", id, Utc::now())
+        };
+        let mut prs = [pr("answered", None), pr("reviewed", Some(FollowUp::Fixed))];
+
+        apply_follow_ups(
+            &mut prs,
+            &HashMap::from([("answered".to_string(), FollowUp::Mentioned)]),
+        );
+
+        assert_eq!(prs[0].follow_up, Some(FollowUp::Mentioned));
+        assert_eq!(prs[1].follow_up, None);
     }
 
     #[test]

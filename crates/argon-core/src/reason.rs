@@ -1,12 +1,15 @@
-use crate::model::{ChecksState, Issue, Mergeable, PrState, PullRequest, ReviewState};
+use crate::model::{ChecksState, FollowUp, Issue, Mergeable, PrState, PullRequest, ReviewState};
 use crate::views::{
     already_done, changes_requested, is_issue_mine, is_issue_open, is_mine, is_open_and_assigned,
-    is_ready, needs_you, waiting_on_others,
+    is_ready, needs_you, re_review, waiting_on_others,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
     ReviewRequestedBy(String),
+    ReviewRequestedAgainBy(String),
+    MentionedAfterReviewBy(String),
+    FixedAfterReviewBy(String),
     AssignedBy(Option<String>),
     ChangesRequestedBy(String),
     WaitingOn(Vec<String>),
@@ -63,6 +66,14 @@ pub fn reason(pr: &PullRequest, me: &str) -> Reason {
     if is_mine(pr, me) && is_ready(pr) {
         return Reason::ReadyToMerge;
     }
+    if re_review(pr, me) {
+        let author = pr.author.clone();
+        return match pr.follow_up {
+            _ if pr.involvement.requested => Reason::ReviewRequestedAgainBy(author),
+            Some(FollowUp::Mentioned) => Reason::MentionedAfterReviewBy(author),
+            Some(FollowUp::Fixed) | None => Reason::FixedAfterReviewBy(author),
+        };
+    }
     if needs_you(pr, me) {
         return if pr.involvement.requested {
             Reason::ReviewRequestedBy(pr.author.clone())
@@ -96,7 +107,9 @@ fn latest_changes_requester(pr: &PullRequest) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{ME, assigned, days_ago, issue, mine, my_issue, pr, requested, review};
+    use crate::fixtures::{
+        ME, assigned, days_ago, issue, mine, my_issue, pr, requested, requested_again, review,
+    };
     use crate::model::{Involvement, IssueState, LinkedPr, PrState, ReviewDecision};
 
     fn involved(mentioned: bool, commented: bool) -> Involvement {
@@ -317,6 +330,40 @@ mod tests {
                     ..pr()
                 },
                 Reason::ReviewRequestedBy("someone".into()),
+            ),
+            (
+                "review requested again names the author",
+                PullRequest {
+                    involvement: requested_again(),
+                    ..pr()
+                },
+                Reason::ReviewRequestedAgainBy("someone".into()),
+            ),
+            (
+                "a new request wins over an older follow up",
+                PullRequest {
+                    involvement: requested_again(),
+                    follow_up: Some(FollowUp::Mentioned),
+                    ..pr()
+                },
+                Reason::ReviewRequestedAgainBy("someone".into()),
+            ),
+            (
+                "mentioned after my review",
+                PullRequest {
+                    follow_up: Some(FollowUp::Mentioned),
+                    ..pr()
+                },
+                Reason::MentionedAfterReviewBy("someone".into()),
+            ),
+            (
+                "fixed after my review wins over failing ci",
+                PullRequest {
+                    follow_up: Some(FollowUp::Fixed),
+                    checks: Some(ChecksState::Failure),
+                    ..pr()
+                },
+                Reason::FixedAfterReviewBy("someone".into()),
             ),
             (
                 "closed pr with review requested is only tracking",

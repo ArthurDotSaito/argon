@@ -1,0 +1,290 @@
+{
+  "data": {
+    "nodes": [
+      {
+        "id": "PR_mentioned_in_comment",
+        "headRefOid": "head2",
+        "author": {
+          "login": "mcouto"
+        },
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "APPROVED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head2"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "createdAt": "2026-11-02T11:00:00Z",
+              "author": {
+                "login": "mcouto"
+              },
+              "body": "@lfarias pode olhar de novo?"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": []
+        }
+      },
+      {
+        "id": "PR_mentioned_in_thread",
+        "headRefOid": "head2",
+        "author": {
+          "login": "mcouto"
+        },
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "CHANGES_REQUESTED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head1"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "submittedAt": "2026-11-02T11:00:00Z",
+              "author": {
+                "login": "mcouto"
+              },
+              "body": "",
+              "comments": {
+                "nodes": [
+                  {
+                    "body": "@lfarias ajustei aqui"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "PR_fixed_and_replied",
+        "headRefOid": "head2",
+        "author": {
+          "login": "mcouto"
+        },
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "CHANGES_REQUESTED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head1"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "submittedAt": "2026-11-02T11:00:00Z",
+              "author": {
+                "login": "MCouto"
+              },
+              "body": "",
+              "comments": {
+                "nodes": [
+                  {
+                    "body": "feito"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "PR_mentioned_by_someone_else",
+        "headRefOid": "head2",
+        "author": {
+          "login": "mcouto"
+        },
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "CHANGES_REQUESTED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head1"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "createdAt": "2026-11-02T11:00:00Z",
+              "author": {
+                "login": "dnogueira"
+              },
+              "body": "@lfarias corrigido"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "submittedAt": "2026-11-02T11:00:00Z",
+              "author": {
+                "login": "dnogueira"
+              },
+              "body": "@lfarias",
+              "comments": {
+                "nodes": []
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "PR_mentioned_before_review",
+        "headRefOid": "head2",
+        "author": {
+          "login": "mcouto"
+        },
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "CHANGES_REQUESTED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head1"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "createdAt": "2026-11-02T09:00:00Z",
+              "author": {
+                "login": "mcouto"
+              },
+              "body": "@lfarias"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": []
+        }
+      },
+      {
+        "id": "PR_approved_then_merged_main",
+        "headRefOid": "head2",
+        "author": {
+          "login": "mcouto"
+        },
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "APPROVED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head1"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "createdAt": "2026-11-02T11:00:00Z",
+              "author": {
+                "login": "mcouto"
+              },
+              "body": "merge da master"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": []
+        }
+      },
+      {
+        "id": "PR_empty_review_only",
+        "headRefOid": "head2",
+        "author": {
+          "login": "mcouto"
+        },
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "CHANGES_REQUESTED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head1"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "submittedAt": "2026-11-02T11:00:00Z",
+              "author": {
+                "login": "mcouto"
+              },
+              "body": "",
+              "comments": {
+                "nodes": []
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "PR_deleted_author",
+        "headRefOid": "head2",
+        "author": null,
+        "myReviews": {
+          "nodes": [
+            {
+              "state": "CHANGES_REQUESTED",
+              "submittedAt": "2026-11-02T10:00:00Z",
+              "commit": {
+                "oid": "head1"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "createdAt": "2026-11-02T11:00:00Z",
+              "author": null,
+              "body": "@lfarias"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": []
+        }
+      },
+      {
+        "id": "PR_malformed"
+      },
+      null
+    ]
+  }
+}

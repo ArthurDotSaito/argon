@@ -10,6 +10,12 @@ use crate::wire::{
 
 pub(crate) struct Lenient<T>(Option<T>);
 
+impl<T> Lenient<T> {
+    pub(crate) fn into_inner(self) -> Option<T> {
+        self.0
+    }
+}
+
 impl<'de, T: DeserializeOwned> Deserialize<'de> for Lenient<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;

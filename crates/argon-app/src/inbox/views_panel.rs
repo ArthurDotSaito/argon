@@ -35,7 +35,7 @@ const AGENTS_GROUP_POSITION: usize = 1;
 const GROUPS: [(&str, &[InboxView]); 4] = [
     (
         labels::GROUP_INBOX,
-        &[InboxView::Inbox, InboxView::NeedsYou],
+        &[InboxView::Inbox, InboxView::NeedsYou, InboxView::ReReview],
     ),
     (
         labels::GROUP_YOUR_PRS,
@@ -147,7 +147,7 @@ impl ViewsPanel {
         let theme = cx.theme();
         let model = self.model.read(cx);
         let count = model.count(view);
-        let accent = (view == InboxView::NeedsYou && count > 0)
+        let accent = (matches!(view, InboxView::NeedsYou | InboxView::ReReview) && count > 0)
             .then_some((theme.primary, theme.primary_foreground));
         let agents_active =
             SessionCatalog::global(cx).is_some_and(|catalog| catalog.read(cx).agents_active());
@@ -298,6 +298,7 @@ fn view_icon(view: InboxView) -> IconName {
     match view {
         InboxView::Inbox => IconName::Inbox,
         InboxView::NeedsYou => IconName::CircleDot,
+        InboxView::ReReview => IconName::RefreshCw,
         InboxView::YourPrs => IconName::GitPullRequest,
         InboxView::WaitingOnOthers => IconName::Clock,
         InboxView::ChangesRequested => IconName::FileDiff,

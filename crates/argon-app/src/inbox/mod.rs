@@ -42,6 +42,7 @@ fn tab_title(key: &PrKey, fallback: &'static str, cx: &App) -> SharedString {
 pub enum InboxView {
     Inbox,
     NeedsYou,
+    ReReview,
     YourPrs,
     WaitingOnOthers,
     ChangesRequested,
@@ -54,9 +55,10 @@ pub enum InboxView {
 }
 
 impl InboxView {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Inbox,
         Self::NeedsYou,
+        Self::ReReview,
         Self::YourPrs,
         Self::WaitingOnOthers,
         Self::ChangesRequested,
@@ -72,6 +74,7 @@ impl InboxView {
         match self {
             Self::Inbox => ViewSet::INBOX,
             Self::NeedsYou => ViewSet::NEEDS_YOU,
+            Self::ReReview => ViewSet::RE_REVIEW,
             Self::YourPrs => ViewSet::YOUR_PRS,
             Self::WaitingOnOthers => ViewSet::WAITING_ON_OTHERS,
             Self::ChangesRequested => ViewSet::CHANGES_REQUESTED,

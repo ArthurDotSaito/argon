@@ -31,7 +31,8 @@ pub fn shown_kinds(view: InboxView, filter: KindFilter) -> KindFilter {
         | InboxView::IssuesMentioned
         | InboxView::IssuesAuthored
         | InboxView::IssuesParticipating => KindFilter::Issues,
-        InboxView::YourPrs
+        InboxView::ReReview
+        | InboxView::YourPrs
         | InboxView::WaitingOnOthers
         | InboxView::ChangesRequested
         | InboxView::ReadyToMerge
@@ -93,6 +94,7 @@ mod tests {
         for filter in FILTERS {
             assert_eq!(shown_kinds(InboxView::Inbox, filter), filter);
             assert_eq!(shown_kinds(InboxView::NeedsYou, filter), filter);
+            assert_eq!(shown_kinds(InboxView::ReReview, filter), KindFilter::Prs);
             assert_eq!(shown_kinds(InboxView::YourPrs, filter), KindFilter::Prs);
             assert_eq!(
                 shown_kinds(InboxView::IssuesMentioned, filter),
