@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use argon_core::{PullRequest, ViewSet, classify};
+use argon_core::{PullRequest, ViewSet, classify, is_follow_up_candidate, reason};
 use argon_github::{GithubClient, discover_accounts, token_for};
 use chrono::Utc;
 
 const CLOSED_WINDOW_DAYS: i64 = 7;
 
-const VIEWS: [(&str, ViewSet); 7] = [
+const VIEWS: [(&str, ViewSet); 8] = [
     ("inbox", ViewSet::INBOX),
     ("needs_you", ViewSet::NEEDS_YOU),
+    ("re_review", ViewSet::RE_REVIEW),
     ("your_prs", ViewSet::YOUR_PRS),
     ("waiting_on_others", ViewSet::WAITING_ON_OTHERS),
     ("changes_requested", ViewSet::CHANGES_REQUESTED),
@@ -33,6 +34,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|org| (org.login.clone(), 1))
             .collect();
         let mut prs = client.fetch_important(CLOSED_WINDOW_DAYS).await?.items;
+        let candidates: Vec<String> = prs
+            .iter()
+            .filter(|pr| is_follow_up_candidate(pr, &viewer.login))
+            .map(|pr| pr.id.0.clone())
+            .collect();
+        let follow_ups = client.review_follow_ups(&candidates, &viewer.login).await?;
+        for pr in &mut prs {
+            pr.follow_up = follow_ups.get(&pr.id.0).copied();
+        }
+        println!("follow up candidates: {}", candidates.len());
         let known: HashSet<String> = prs.iter().map(|pr| pr.id.0.clone()).collect();
         let orgs = client
             .fetch_orgs(&admin_orgs, &known, &HashMap::new(), CLOSED_WINDOW_DAYS)
@@ -62,5 +73,10 @@ fn print_summary(prs: &[PullRequest], me: &str) {
             .filter(|pr| classify(pr, me, now, CLOSED_WINDOW_DAYS).contains(view))
             .count();
         println!("view {name}: {in_view}");
+    }
+    for pr in prs {
+        if classify(pr, me, now, CLOSED_WINDOW_DAYS).contains(ViewSet::RE_REVIEW) {
+            println!("re_review {}#{} {:?}", pr.repo, pr.number, reason(pr, me));
+        }
     }
 }

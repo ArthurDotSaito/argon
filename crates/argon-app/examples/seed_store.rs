@@ -1,8 +1,8 @@
 use argon_core::fixtures;
 use argon_core::{
-    ChecksState, DEFAULT_HOST, Involvement, Issue, IssueLabel, IssueState, IssueStateReason,
-    LatestReview, LinkedPr, Mergeable, Paths, PrId, PrState, PullRequest, ReviewDecision,
-    ReviewState, SubIssues,
+    ChecksState, DEFAULT_HOST, FollowUp, Involvement, Issue, IssueLabel, IssueState,
+    IssueStateReason, LatestReview, LinkedPr, Mergeable, Paths, PrId, PrState, PullRequest,
+    ReviewDecision, ReviewState, SubIssues,
 };
 use argon_store::Store;
 use chrono::{DateTime, Duration, Utc};
@@ -168,6 +168,13 @@ fn fake_pr(index: u64, now: DateTime<Utc>, rng: &mut Rng) -> PullRequest {
             submitted_at: updated_at - Duration::minutes(5),
         })
         .collect();
+    let involvement = Involvement {
+        requested: rng.chance(15),
+        assigned: rng.chance(5),
+        authored: author == ME,
+        reviewed: rng.chance(10),
+        ..Involvement::default()
+    };
     PullRequest {
         id: PrId(format!("SEED_{index:04}")),
         host: DEFAULT_HOST.into(),
@@ -209,14 +216,20 @@ fn fake_pr(index: u64, now: DateTime<Utc>, rng: &mut Rng) -> PullRequest {
         created_at,
         updated_at,
         closed_at,
-        involvement: Involvement {
-            requested: rng.chance(15),
-            assigned: rng.chance(5),
-            authored: author == ME,
-            reviewed: rng.chance(10),
-            ..Involvement::default()
-        },
+        involvement,
+        follow_up: fake_follow_up(index, involvement),
         ..fixtures::pr()
+    }
+}
+
+fn fake_follow_up(index: u64, involvement: Involvement) -> Option<FollowUp> {
+    if !involvement.reviewed || involvement.requested {
+        return None;
+    }
+    match index % 8 {
+        0 => Some(FollowUp::Mentioned),
+        1 => Some(FollowUp::Fixed),
+        _ => None,
     }
 }
 

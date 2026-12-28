@@ -9,6 +9,7 @@ mod detail_wire;
 mod error;
 mod files;
 mod files_wire;
+mod follow_ups;
 mod inbox;
 mod job_log;
 mod mutations;

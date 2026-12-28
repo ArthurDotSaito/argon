@@ -1,0 +1,43 @@
+query ReviewFollowUps($ids: [ID!]!, $login: String!) {
+  nodes(ids: $ids) {
+    ... on PullRequest {
+      id
+      headRefOid
+      author {
+        login
+      }
+      myReviews: reviews(last: 10, author: $login) {
+        nodes {
+          state
+          submittedAt
+          commit {
+            oid
+          }
+        }
+      }
+      comments(last: 20) {
+        nodes {
+          createdAt
+          author {
+            login
+          }
+          body
+        }
+      }
+      reviews(last: 20) {
+        nodes {
+          submittedAt
+          author {
+            login
+          }
+          body
+          comments(first: 20) {
+            nodes {
+              body
+            }
+          }
+        }
+      }
+    }
+  }
+}

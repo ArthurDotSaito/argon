@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use argon_core::{Involvement, PullRequest, SubjectKind};
+use argon_core::{FollowUp, Involvement, PullRequest, SubjectKind};
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
 
@@ -148,6 +148,24 @@ impl Store {
         Ok(())
     }
 
+    pub fn stored_follow_ups(&self, host: &str) -> Result<HashMap<String, FollowUp>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, data FROM pull_requests WHERE host = ?1")?;
+        let rows = stmt
+            .query_map([host], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, data)| {
+                let pr: PullRequest = serde_json::from_str(&data).ok()?;
+                Some((id, pr.follow_up?))
+            })
+            .collect())
+    }
+
     pub fn list_prs(&self) -> Result<Vec<(PullRequest, LocalState)>> {
         self.list_with_local("pull_requests")
     }
@@ -159,7 +177,8 @@ mod tests {
 
     use argon_core::fixtures::{days_ago, issue_on, pr_on, requested};
     use argon_core::{
-        ChecksState, DEFAULT_HOST, Involvement, Mergeable, PrKey, PrState, PullRequest, SubjectKind,
+        ChecksState, DEFAULT_HOST, FollowUp, Involvement, Mergeable, PrKey, PrState, PullRequest,
+        SubjectKind,
     };
 
     use chrono::Utc;
@@ -236,6 +255,32 @@ mod tests {
             .upsert_prs(DEFAULT_HOST, &[pr_on(DEFAULT_HOST, "c", days_ago(3))])
             .unwrap();
         assert_eq!(ids(&store), ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn stored_follow_ups_reads_only_prs_of_that_host_that_have_one() {
+        let mut store = Store::open_in_memory().unwrap();
+        let with = |host: &str, id: &str, follow_up| PullRequest {
+            follow_up,
+            ..pr_on(host, id, days_ago(1))
+        };
+        store
+            .upsert_prs(
+                DEFAULT_HOST,
+                &[
+                    with(DEFAULT_HOST, "answered", Some(FollowUp::Fixed)),
+                    with(DEFAULT_HOST, "quiet", None),
+                ],
+            )
+            .unwrap();
+        store
+            .upsert_prs(GHE, &[with(GHE, "other", Some(FollowUp::Mentioned))])
+            .unwrap();
+
+        assert_eq!(
+            store.stored_follow_ups(DEFAULT_HOST).unwrap(),
+            HashMap::from([("answered".to_string(), FollowUp::Fixed)])
+        );
     }
 
     #[test]

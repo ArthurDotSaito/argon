@@ -6,6 +6,7 @@ mod fence;
 mod findings;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
+mod follow_up;
 mod mention;
 mod model;
 mod paths;
@@ -36,9 +37,12 @@ pub use diff::{DiffError, DiffLine, Hunk, LineKind, SplitRow, anchor, parse_patc
 pub use findings::{
     Finding, FindingsError, FindingsParse, ReviewMember, Severity, filter_findings, parse_findings,
 };
+pub use follow_up::{
+    AuthorRemark, ReviewHistory, SubmittedReview, follow_up, is_follow_up_candidate,
+};
 pub use mention::{is_mention_candidate, mentions_login};
 pub use model::{
-    ChecksState, DEFAULT_HOST, Involvement, Issue, IssueLabel, IssueRef, IssueState,
+    ChecksState, DEFAULT_HOST, FollowUp, Involvement, Issue, IssueLabel, IssueRef, IssueState,
     IssueStateReason, LatestReview, LinkedPr, Mergeable, PrId, PrKey, PrState, PullRequest,
     RepoKey, ReviewDecision, ReviewState, SessionKind, Side, SubIssues, SubjectKind,
 };

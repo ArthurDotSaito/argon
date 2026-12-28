@@ -44,6 +44,7 @@ pub fn pr() -> PullRequest {
         closed_at: None,
         involvement: Involvement::default(),
         closing_issues: Vec::new(),
+        follow_up: None,
     }
 }
 
@@ -119,6 +120,13 @@ pub fn requested() -> Involvement {
     Involvement {
         requested: true,
         ..Involvement::default()
+    }
+}
+
+pub fn requested_again() -> Involvement {
+    Involvement {
+        reviewed: true,
+        ..requested()
     }
 }
 

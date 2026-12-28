@@ -119,6 +119,7 @@ fn go_to(view: InboxView) -> CommandSpec {
     let title = match view {
         InboxView::Inbox => "Ir para Inbox",
         InboxView::NeedsYou => "Ir para Needs you",
+        InboxView::ReReview => "Ir para Re-review",
         InboxView::YourPrs => "Ir para Your PRs",
         InboxView::WaitingOnOthers => "Ir para Waiting on others",
         InboxView::ChangesRequested => "Ir para Changes requested",

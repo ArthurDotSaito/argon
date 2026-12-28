@@ -176,6 +176,12 @@ pub struct LatestReview {
     pub submitted_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FollowUp {
+    Mentioned,
+    Fixed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {
     pub id: PrId,
@@ -206,6 +212,8 @@ pub struct PullRequest {
     pub involvement: Involvement,
     #[serde(default)]
     pub closing_issues: Vec<IssueRef>,
+    #[serde(default)]
+    pub follow_up: Option<FollowUp>,
 }
 
 impl PullRequest {
@@ -272,6 +280,16 @@ mod tests {
 
         assert!(parsed.closing_issues.is_empty());
         assert!(parsed.involvement.requested);
+    }
+
+    #[test]
+    fn pull_request_json_without_follow_up_deserializes() {
+        let mut value = serde_json::to_value(fixtures::pr()).unwrap();
+        value.as_object_mut().unwrap().remove("follow_up");
+
+        let parsed: PullRequest = serde_json::from_value(value).unwrap();
+
+        assert_eq!(parsed.follow_up, None);
     }
 
     #[test]

@@ -86,6 +86,7 @@ pub(crate) fn into_pull_request(wire: WirePr, host: &str) -> PullRequest {
                 number: reference.number,
             })
             .collect(),
+        follow_up: None,
     }
 }
 

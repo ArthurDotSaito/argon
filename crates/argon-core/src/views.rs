@@ -20,6 +20,7 @@ bitflags! {
         const ISSUES_MENTIONED = 1 << 8;
         const ISSUES_AUTHORED = 1 << 9;
         const ISSUES_PARTICIPATING = 1 << 10;
+        const RE_REVIEW = 1 << 11;
     }
 }
 
@@ -32,6 +33,7 @@ pub fn classify(
     let rules = [
         (ViewSet::INBOX, in_inbox(pr, now, closed_window_days)),
         (ViewSet::NEEDS_YOU, needs_you(pr, me)),
+        (ViewSet::RE_REVIEW, re_review(pr, me)),
         (ViewSet::YOUR_PRS, is_open_and_mine(pr, me)),
         (ViewSet::WAITING_ON_OTHERS, waiting_on_others(pr, me)),
         (ViewSet::CHANGES_REQUESTED, changes_requested(pr, me)),
@@ -118,7 +120,7 @@ pub(crate) fn already_done(pr: &PullRequest, me: &str) -> bool {
         && is_ready(pr)
 }
 
-fn is_open(pr: &PullRequest) -> bool {
+pub(crate) fn is_open(pr: &PullRequest) -> bool {
     pr.state == PrState::Open
 }
 
@@ -141,10 +143,14 @@ fn in_inbox(pr: &PullRequest, now: DateTime<Utc>, closed_window_days: i64) -> bo
 }
 
 pub(crate) fn needs_you(pr: &PullRequest, me: &str) -> bool {
-    is_open(pr)
-        && !is_mine(pr, me)
-        && (pr.involvement.requested || pr.involvement.assigned)
-        && my_review(pr, me).is_none_or(|review| review.submitted_at <= pr.head_committed_at)
+    let waiting_review = (pr.involvement.requested || pr.involvement.assigned)
+        && my_review(pr, me).is_none_or(|review| review.submitted_at <= pr.head_committed_at);
+    is_open(pr) && !is_mine(pr, me) && (waiting_review || pr.follow_up.is_some())
+}
+
+pub(crate) fn re_review(pr: &PullRequest, me: &str) -> bool {
+    let requested_again = pr.involvement.requested && pr.involvement.reviewed;
+    needs_you(pr, me) && (requested_again || pr.follow_up.is_some())
 }
 
 pub(crate) fn is_issue_open(issue: &Issue) -> bool {
@@ -190,9 +196,9 @@ fn issue_needs_you(issue: &Issue, me: &str, last_seen: Option<DateTime<Utc>>) ->
 mod tests {
     use super::*;
     use crate::fixtures::{
-        ME, assigned, days_ago, issue, mine, my_issue, now, pr, requested, review,
+        ME, assigned, days_ago, issue, mine, my_issue, now, pr, requested, requested_again, review,
     };
-    use crate::model::Involvement;
+    use crate::model::{FollowUp, Involvement};
 
     const WINDOW_DAYS: i64 = 7;
 
@@ -240,6 +246,59 @@ mod tests {
                     ..pr()
                 },
                 inbox | ViewSet::NEEDS_YOU,
+            ),
+            (
+                "review requested again",
+                PullRequest {
+                    involvement: requested_again(),
+                    ..pr()
+                },
+                inbox | ViewSet::NEEDS_YOU | ViewSet::RE_REVIEW,
+            ),
+            (
+                "requested again but already reviewed after the last commit",
+                PullRequest {
+                    involvement: requested_again(),
+                    latest_reviews: vec![review(ME, ReviewState::Commented, days_ago(1))],
+                    ..pr()
+                },
+                inbox,
+            ),
+            (
+                "reviewed without a follow up",
+                PullRequest {
+                    involvement: Involvement {
+                        reviewed: true,
+                        ..Involvement::default()
+                    },
+                    ..pr()
+                },
+                inbox,
+            ),
+            (
+                "author mentioned me after my review",
+                PullRequest {
+                    follow_up: Some(FollowUp::Mentioned),
+                    latest_reviews: vec![review(ME, ReviewState::Commented, days_ago(1))],
+                    ..pr()
+                },
+                inbox | ViewSet::NEEDS_YOU | ViewSet::RE_REVIEW,
+            ),
+            (
+                "author fixed and commented after my review",
+                PullRequest {
+                    follow_up: Some(FollowUp::Fixed),
+                    ..pr()
+                },
+                inbox | ViewSet::NEEDS_YOU | ViewSet::RE_REVIEW,
+            ),
+            (
+                "closed pr with a follow up",
+                PullRequest {
+                    follow_up: Some(FollowUp::Mentioned),
+                    ..closed(PrState::Closed, Some(days_ago(1)))
+                },
+                inbox,
             ),
             (
                 "requested but authored by me",
