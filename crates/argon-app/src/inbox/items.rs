@@ -118,6 +118,7 @@ pub struct InboxItem {
     pub unread: bool,
     pub views: ViewSet,
     pub reason: Reason,
+    pub(super) viewer: String,
     owner: String,
     haystack: String,
 }
@@ -148,6 +149,7 @@ impl InboxItem {
             unread: state.unread,
             views,
             reason,
+            viewer: me.to_string(),
             owner,
             haystack,
         }

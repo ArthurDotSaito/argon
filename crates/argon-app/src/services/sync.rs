@@ -26,7 +26,7 @@ const RUNTIME_THREAD_NAME: &str = "argon-tokio";
 const RUNTIME_WORKERS: usize = 2;
 const LOCAL_STORE_HOST: &str = "argon.db";
 const MIN_INTERVAL: Duration = Duration::from_secs(10);
-const HYDRATION_VERSION: u32 = 1;
+const HYDRATION_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncEvent {

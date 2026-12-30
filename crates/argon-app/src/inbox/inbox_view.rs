@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -19,13 +20,14 @@ use gpui_kit::{
     Window, canvas, div, list, px,
 };
 
+use super::approval::ApprovalFilter;
 use super::browse::IssueScope;
 use super::columns::{self, Column, ColumnLayout, ColumnWidths};
 use super::columns_store::{self, ColumnsSaver};
 use super::filter::{self, KindFilter};
 use super::labels;
 use super::model::InboxModel;
-use super::row;
+use super::row::{self, OnApprover};
 use super::sections::InboxRow;
 use crate::actions::{
     ArchiveSelected, ClearFilter, FocusFilter, OpenSelected, SelectNext, SelectPrevious, ToggleRead,
@@ -33,12 +35,16 @@ use crate::actions::{
 use crate::keymap::{INBOX_CONTEXT, INBOX_LIST_CONTEXT};
 use crate::pr::labels as pr_labels;
 use crate::theme::density;
+use crate::ui::avatar;
 use crate::ui::columns::ROW_HORIZONTAL_PADDING;
 
 const LIST_OVERDRAW: f32 = 260.;
 const LIST_WIDTH_TOLERANCE: f32 = 0.5;
 const FILTER_WIDTH: f32 = 320.;
 const KIND_SEGMENT_HEIGHT: f32 = 24.;
+const APPROVAL_MENU_WIDTH: f32 = 220.;
+const APPROVAL_MENU_MAX_HEIGHT: f32 = 420.;
+const APPROVER_AVATAR: f32 = 18.;
 const KIND_OPTIONS: [(KindFilter, &str, Option<AppIconName>); 3] = [
     (KindFilter::All, labels::KIND_ALL, None),
     (
@@ -373,6 +379,10 @@ impl InboxPane {
             )
         });
         let scope_menu = can_browse.then(|| self.scope_menu(scope, model.closed_window_days(), cx));
+        let approval_menu = model
+            .approval_filter()
+            .cloned()
+            .map(|filter| self.approval_menu(filter, cx));
         let refresh = browsing.then(|| self.refresh_button(cx));
         let theme = cx.theme();
         let count = match model.browse_list() {
@@ -419,6 +429,7 @@ impl InboxPane {
             .children(refresh)
             .children(org_chip)
             .children(kind_segment)
+            .children(approval_menu)
             .child(div().flex_1())
             .child(
                 div().w(px(FILTER_WIDTH)).child(
@@ -521,6 +532,106 @@ impl InboxPane {
             })
     }
 
+    fn approval_menu(&self, current: ApprovalFilter, cx: &Context<Self>) -> Div {
+        let pane = cx.weak_entity();
+        let model = self.model.read(cx);
+        let is_me = matches!(&current, ApprovalFilter::By(login) if model.is_viewer(login));
+        let active = current != ApprovalFilter::All;
+        let theme = cx.theme();
+        let clear = active.then(|| {
+            Button::new("inbox-approval-clear")
+                .icon(IconName::Close)
+                .xsmall()
+                .ghost()
+                .tooltip(labels::APPROVAL_CLEAR)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.set_approval_filter(ApprovalFilter::All, window, cx);
+                }))
+        });
+        let label = labels::approval_menu_label(&current, is_me);
+        let menu = Button::new("inbox-approval-menu")
+            .label(label)
+            .child(Icon::new(IconName::ChevronDown).xsmall())
+            .xsmall()
+            .ghost()
+            .text_color(if active {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(summary) = pane
+                    .upgrade()
+                    .map(|pane| pane.read(cx).model.read(cx).approval_summary())
+                else {
+                    return menu;
+                };
+                let item = |filter: ApprovalFilter, title: String, count: Option<usize>| {
+                    approval_item(&pane, filter, &current, title, count)
+                };
+                let menu = menu
+                    .min_w(px(APPROVAL_MENU_WIDTH))
+                    .max_h(px(APPROVAL_MENU_MAX_HEIGHT))
+                    .scrollable(true)
+                    .check_side(Side::Right)
+                    .item(item(ApprovalFilter::All, labels::APPROVAL_ALL.into(), None))
+                    .item(item(
+                        ApprovalFilter::Approved,
+                        labels::APPROVED.into(),
+                        Some(summary.approved),
+                    ))
+                    .item(item(
+                        ApprovalFilter::NotApproved,
+                        labels::NOT_APPROVED.into(),
+                        Some(summary.not_approved),
+                    ));
+                if summary.approvers.is_empty() {
+                    return menu;
+                }
+                summary.approvers.into_iter().fold(
+                    menu.separator().label(labels::APPROVED_BY),
+                    |menu, approver| {
+                        let name =
+                            labels::approver_name(&approver.login, approver.is_me, approver.is_bot);
+                        menu.item(item(
+                            ApprovalFilter::By(approver.login),
+                            name,
+                            Some(approver.count),
+                        ))
+                    },
+                )
+            });
+        h_flex()
+            .flex_none()
+            .items_center()
+            .when(active, |this| {
+                this.rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.primary)
+            })
+            .child(menu)
+            .children(clear)
+    }
+
+    fn set_approval_filter(
+        &mut self,
+        filter: ApprovalFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_click = None;
+        self.model
+            .update(cx, |model, cx| model.set_approval_filter(filter, cx));
+        self.focus_handle.focus(window, cx);
+    }
+
+    fn on_approver_click(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_click = None;
+        self.model
+            .update(cx, |model, cx| model.toggle_approver(login, cx));
+        self.focus_handle.focus(window, cx);
+    }
+
     fn refresh_button(&self, cx: &Context<Self>) -> Button {
         Button::new("inbox-browse-refresh")
             .icon(Icon::new(AppIconName::RefreshCw))
@@ -562,7 +673,7 @@ impl InboxPane {
         } else if !model.is_loaded() && model.error().is_none() {
             Some(labels::LOADING)
         } else if model.rows().is_empty() && model.error().is_none() {
-            Some(if model.has_query() {
+            Some(if model.is_filtered() {
                 labels::EMPTY_FILTER
             } else {
                 labels::empty_view(model.view(), model.kind_filter())
@@ -626,13 +737,27 @@ fn render_list_row(
             };
             let pane = pane.clone();
             let selected = model.is_selected(position);
-            row::item_row(position, item, selected, layout, Utc::now(), cx)
-                .on_click(move |event: &ClickEvent, window, cx| {
-                    _ = pane.update(cx, |pane, cx| {
-                        pane.on_row_click(position, event.click_count(), window, cx)
-                    });
-                })
-                .into_any_element()
+            let on_approver: OnApprover = Rc::new({
+                let pane = pane.clone();
+                move |login, window, cx| {
+                    _ = pane.update(cx, |pane, cx| pane.on_approver_click(login, window, cx));
+                }
+            });
+            row::item_row(
+                position,
+                item,
+                selected,
+                layout,
+                Utc::now(),
+                &on_approver,
+                cx,
+            )
+            .on_click(move |event: &ClickEvent, window, cx| {
+                _ = pane.update(cx, |pane, cx| {
+                    pane.on_row_click(position, event.click_count(), window, cx)
+                });
+            })
+            .into_any_element()
         }
         Some(InboxRow::LoadMore) => {
             more_row(inbox, model.is_loading_more(), InboxModel::load_more, cx)
@@ -688,6 +813,45 @@ fn scope_item(
             this.model
                 .update(cx, |model, cx| model.set_issue_scope(target, cx));
             this.focus_handle.focus(window, cx);
+        });
+    })
+}
+
+fn approval_item(
+    pane: &WeakEntity<InboxPane>,
+    target: ApprovalFilter,
+    current: &ApprovalFilter,
+    title: String,
+    count: Option<usize>,
+) -> PopupMenuItem {
+    let checked = target == *current;
+    let approver = match &target {
+        ApprovalFilter::By(login) => Some(login.clone()),
+        _ => None,
+    };
+    let pane = pane.clone();
+    PopupMenuItem::element(move |_, cx| {
+        h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .children(
+                approver
+                    .as_deref()
+                    .map(|login| avatar(login, APPROVER_AVATAR)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+            .children(count.map(|count| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(count.to_string())
+            }))
+    })
+    .checked(checked)
+    .on_click(move |_, window, cx| {
+        _ = pane.update(cx, |this, cx| {
+            this.set_approval_filter(target.clone(), window, cx)
         });
     })
 }

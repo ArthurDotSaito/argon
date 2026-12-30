@@ -1,10 +1,11 @@
-use argon_core::{DateBucket, IssueLabel, Reason};
+use argon_core::{Approval, DateBucket, IssueLabel, Reason};
 use chrono::{DateTime, Utc};
 
 use super::InboxView;
+use super::approval::ApprovalFilter;
 use super::browse::IssueScope;
 use super::filter::KindFilter;
-use crate::ui::{self, Tone};
+use crate::ui::{self, Tone, ago};
 
 pub const PANEL_TITLE: &str = "Visões";
 pub const GROUP_INBOX: &str = "Inbox";
@@ -29,6 +30,13 @@ pub const EMPTY_MIXED_VIEW: &str = "Nada nesta visão.";
 pub const EMPTY_FILTER: &str = "Nada corresponde ao filtro.";
 pub const EMPTY_BROWSE: &str = "Nenhuma issue aberta encontrada.";
 pub const KIND_ALL: &str = "Tudo";
+pub const APPROVAL: &str = "Aprovação";
+pub const APPROVAL_ALL: &str = "Todas";
+pub const APPROVED: &str = "Aprovadas";
+pub const NOT_APPROVED: &str = "Sem aprovação";
+pub const APPROVED_BY: &str = "Aprovadas por";
+pub const APPROVAL_CLEAR: &str = "Remover filtro de aprovação";
+const YOU: &str = "você";
 pub const KIND_PRS: &str = "PRs";
 pub const KIND_ISSUES: &str = "Issues";
 pub const SCOPE_RECENT: &str = "Recentes";
@@ -125,6 +133,36 @@ pub fn empty_view(view: InboxView, kind: KindFilter) -> &'static str {
 
 pub fn empty_browse(filtered: bool) -> &'static str {
     if filtered { EMPTY_FILTER } else { EMPTY_BROWSE }
+}
+
+pub fn approval_menu_label(filter: &ApprovalFilter, is_me: bool) -> String {
+    match filter {
+        ApprovalFilter::All => APPROVAL.to_string(),
+        ApprovalFilter::Approved => APPROVED.to_string(),
+        ApprovalFilter::NotApproved => NOT_APPROVED.to_string(),
+        ApprovalFilter::By(login) => {
+            format!("{APPROVED_BY} {}", approver_name(login, is_me, false))
+        }
+    }
+}
+
+pub fn approver_name(login: &str, is_me: bool, is_bot: bool) -> String {
+    match (is_me, is_bot) {
+        (true, _) => YOU.to_string(),
+        (false, true) => format!("{login} (bot)"),
+        (false, false) => login.to_string(),
+    }
+}
+
+pub fn approval_hint(approval: &Approval, is_me: bool, now: DateTime<Utc>) -> String {
+    let name = approver_name(&approval.author, is_me, approval.is_bot);
+    let when = ago(now, approval.submitted_at);
+    let outdated = if approval.outdated {
+        ", antes do último commit"
+    } else {
+        ""
+    };
+    format!("{name} aprovou {when}{outdated}")
 }
 
 pub fn scope_menu_label(scope: IssueScope) -> String {
@@ -257,6 +295,37 @@ mod tests {
             name: name.to_string(),
             color: "d73a4a".to_string(),
         }
+    }
+
+    #[test]
+    fn approval_labels_name_people_bots_and_you() {
+        let by = ApprovalFilter::By("ana".into());
+        assert_eq!(
+            approval_menu_label(&ApprovalFilter::All, false),
+            "Aprovação"
+        );
+        assert_eq!(approval_menu_label(&by, false), "Aprovadas por ana");
+        assert_eq!(approval_menu_label(&by, true), "Aprovadas por você");
+        assert_eq!(approver_name("revisor", false, true), "revisor (bot)");
+    }
+
+    #[test]
+    fn approval_hint_flags_approvals_of_an_older_commit() {
+        let now = argon_core::fixtures::now();
+        let approval = |outdated| Approval {
+            author: "ana".into(),
+            is_bot: false,
+            outdated,
+            submitted_at: now - chrono::Duration::minutes(5),
+        };
+        assert_eq!(
+            approval_hint(&approval(false), false, now),
+            "ana aprovou há 5 min"
+        );
+        assert_eq!(
+            approval_hint(&approval(true), true, now),
+            "você aprovou há 5 min, antes do último commit"
+        );
     }
 
     #[test]

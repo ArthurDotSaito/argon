@@ -1,13 +1,17 @@
-use argon_core::{Issue, IssueLabel, PullRequest};
+use std::rc::Rc;
+
+use argon_core::{Approval, Issue, IssueLabel, PullRequest};
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex,
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Hsla, ParentElement as _, SharedString, Stateful,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::columns::{Column, ColumnLayout, SUBJECT_MIN_WIDTH};
@@ -22,12 +26,17 @@ use crate::ui::{self, avatar, state_icon, state_style_for};
 const AVATAR_SIZE: f32 = 18.;
 const REVIEWER_OVERLAP: f32 = -5.;
 const MAX_REVIEWERS: usize = 3;
+const APPROVAL_BADGE: f32 = 10.;
+const APPROVAL_BADGE_ICON: f32 = 8.;
+const APPROVAL_BADGE_OFFSET: f32 = -2.;
 const UNREAD_DOT: f32 = 6.;
 const REASON_DOT: f32 = 7.;
 const REASON_GAP: f32 = 7.;
 const TITLE_MIN_WIDTH: f32 = 96.;
 const LABEL_DOT: f32 = 8.;
 const TAG_HEIGHT: f32 = 20.;
+
+pub type OnApprover = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 pub fn pr_row_height(cx: &App) -> f32 {
     density::scaled(ui::columns::LIST_ROW_HEIGHT, cx)
@@ -131,11 +140,12 @@ pub fn item_row(
     selected: bool,
     layout: &ColumnLayout,
     now: DateTime<Utc>,
+    on_approver: &OnApprover,
     cx: &App,
 ) -> Stateful<Div> {
     let row = ui::columns::list_row(("inbox-row", position), selected, cx);
     match &item.subject {
-        Subject::Pr(pr) => pr_cells(row, pr, Some(item), layout, now, cx),
+        Subject::Pr(pr) => pr_cells(row, pr, Some(item), layout, now, Some(on_approver), cx),
         Subject::Issue(issue) => issue_cells(row, item, issue, layout, now, cx),
     }
 }
@@ -148,7 +158,7 @@ pub fn pr_row(
     cx: &App,
 ) -> Stateful<Div> {
     let row = ui::columns::list_row(id, false, cx);
-    pr_cells(row, pr, item, &ColumnLayout::default(), now, cx)
+    pr_cells(row, pr, item, &ColumnLayout::default(), now, None, cx)
 }
 
 fn pr_cells(
@@ -157,8 +167,10 @@ fn pr_cells(
     item: Option<&InboxItem>,
     layout: &ColumnLayout,
     now: DateTime<Utc>,
+    on_approver: Option<&OnApprover>,
     cx: &App,
 ) -> Stateful<Div> {
+    let viewer = item.map(|item| item.viewer.as_str());
     let unread = item.is_some_and(|item| item.unread);
     let reason = match item {
         Some(item) => reason(item, layout, now, pr.updated_at, cx),
@@ -175,7 +187,7 @@ fn pr_cells(
     )
     .children(reason)
     .children(cell(Column::Signal, layout).map(|cell| cell.child(ui::checks_label(pr.checks, cx))))
-    .children(reviewers(pr, layout, cx))
+    .children(reviewers(pr, viewer, layout, now, on_approver, cx))
     .children(comments(pr.comments, layout, cx))
     .children(cell(Column::Size, layout).map(|cell| {
         cell.justify_end()
@@ -314,23 +326,104 @@ fn no_value(cx: &App) -> Div {
         .child(labels::NO_VALUE)
 }
 
-fn reviewers(pr: &PullRequest, layout: &ColumnLayout, cx: &App) -> Option<Div> {
+fn reviewer_logins(pr: &PullRequest) -> Vec<&str> {
     let mut logins: Vec<&str> = Vec::new();
-    let candidates = pr.requested_reviewers.iter().map(String::as_str).chain(
-        pr.latest_reviews
-            .iter()
-            .map(|review| review.author.as_str()),
-    );
+    let candidates = pr
+        .approvals
+        .iter()
+        .map(|approval| approval.author.as_str())
+        .chain(pr.requested_reviewers.iter().map(String::as_str))
+        .chain(
+            pr.latest_reviews
+                .iter()
+                .map(|review| review.author.as_str()),
+        );
     for login in candidates {
         if !logins.iter().any(|known| known.eq_ignore_ascii_case(login)) {
             logins.push(login);
         }
     }
-    avatar_stack(logins, layout, cx)
+    logins.truncate(MAX_REVIEWERS);
+    logins
+}
+
+fn reviewers(
+    pr: &PullRequest,
+    viewer: Option<&str>,
+    layout: &ColumnLayout,
+    now: DateTime<Utc>,
+    on_approver: Option<&OnApprover>,
+    cx: &App,
+) -> Option<Div> {
+    let mut stack = cell(Column::People, layout)?.h_full();
+    let mut overlap = 0.;
+    for (ix, login) in reviewer_logins(pr).into_iter().enumerate() {
+        let approval = pr.approval_by(login);
+        let face = match approval {
+            Some(approval) => {
+                let is_me = viewer.is_some_and(|me| me.eq_ignore_ascii_case(login));
+                let hint = labels::approval_hint(approval, is_me, now);
+                approver_avatar(ix, approval, hint, on_approver, cx).into_any_element()
+            }
+            None => stacked_avatar(login, cx).into_any_element(),
+        };
+        stack = stack.child(div().flex_none().ml(px(overlap)).child(face));
+        overlap = if approval.is_some() {
+            0.
+        } else {
+            REVIEWER_OVERLAP
+        };
+    }
+    Some(stack)
+}
+
+fn approver_avatar(
+    ix: usize,
+    approval: &Approval,
+    hint: String,
+    on_approver: Option<&OnApprover>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let badge = if approval.outdated {
+        theme.muted_foreground
+    } else {
+        theme.success
+    };
+    div()
+        .id(("approver", ix))
+        .relative()
+        .child(stacked_avatar(&approval.author, cx))
+        .child(
+            h_flex()
+                .absolute()
+                .right(px(APPROVAL_BADGE_OFFSET))
+                .bottom(px(APPROVAL_BADGE_OFFSET))
+                .size(px(APPROVAL_BADGE))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(badge)
+                .text_color(theme.background)
+                .child(Icon::new(IconName::Check).size(px(APPROVAL_BADGE_ICON))),
+        )
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+        .when_some(on_approver.cloned(), |this, on_approver| {
+            let login = approval.author.clone();
+            this.cursor_pointer().on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_approver(&login, window, cx);
+            })
+        })
+}
+
+fn stacked_avatar(login: &str, cx: &App) -> Div {
+    avatar(login, AVATAR_SIZE)
+        .border_1()
+        .border_color(cx.theme().background)
 }
 
 fn avatar_stack(logins: Vec<&str>, layout: &ColumnLayout, cx: &App) -> Option<Div> {
-    let theme = cx.theme();
     Some(
         cell(Column::People, layout)?.children(
             logins
@@ -338,10 +431,7 @@ fn avatar_stack(logins: Vec<&str>, layout: &ColumnLayout, cx: &App) -> Option<Di
                 .take(MAX_REVIEWERS)
                 .enumerate()
                 .map(|(ix, login)| {
-                    avatar(login, AVATAR_SIZE)
-                        .border_1()
-                        .border_color(theme.background)
-                        .when(ix > 0, |this| this.ml(px(REVIEWER_OVERLAP)))
+                    stacked_avatar(login, cx).when(ix > 0, |this| this.ml(px(REVIEWER_OVERLAP)))
                 }),
         ),
     )
@@ -427,4 +517,33 @@ fn comments(count: u32, layout: &ColumnLayout, cx: &App) -> Option<Div> {
             .child(Icon::new(IconName::MessageSquare).xsmall())
             .child(count.to_string()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use argon_core::fixtures::{days_ago, pr};
+    use argon_core::{LatestReview, ReviewState};
+
+    use super::*;
+
+    #[test]
+    fn approvers_come_first_and_are_listed_once() {
+        let review = |author: &str| LatestReview {
+            author: author.into(),
+            state: ReviewState::Commented,
+            submitted_at: days_ago(1),
+        };
+        let pr = PullRequest {
+            requested_reviewers: vec!["bia".into(), "caio".into(), "ana".into()],
+            latest_reviews: vec![review("duda"), review("Ana")],
+            approvals: vec![Approval {
+                author: "Ana".into(),
+                is_bot: false,
+                outdated: true,
+                submitted_at: days_ago(2),
+            }],
+            ..pr()
+        };
+        assert_eq!(reviewer_logins(&pr), vec!["Ana", "bia", "caio"]);
+    }
 }

@@ -10,7 +10,7 @@ use crate::client::GithubClient;
 use crate::convert::review_state;
 use crate::detail_wire::{Lenient, PagedConnection};
 use crate::error::Result;
-use crate::wire::{Actor, WireReviewState, null_as_default};
+use crate::wire::{Actor, WireOid, WireReviewState, null_as_default};
 
 const FOLLOW_UPS_QUERY: &str = include_str!("../queries/review_follow_ups.graphql");
 const FOLLOW_UP_CHUNK: usize = 20;
@@ -41,11 +41,6 @@ struct WireMyReview {
     state: WireReviewState,
     submitted_at: Option<DateTime<Utc>>,
     commit: Option<WireOid>,
-}
-
-#[derive(Deserialize)]
-struct WireOid {
-    oid: String,
 }
 
 #[derive(Deserialize)]

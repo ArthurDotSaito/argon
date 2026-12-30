@@ -1,3 +1,4 @@
+mod approval;
 mod browse;
 mod columns;
 mod columns_store;

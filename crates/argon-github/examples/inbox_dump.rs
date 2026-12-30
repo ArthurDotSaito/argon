@@ -50,6 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         prs.extend(orgs.fetched.items);
         print_summary(&prs, &viewer.login);
+        let approved = prs.iter().filter(|pr| !pr.approvals.is_empty()).count();
+        println!("approved: {approved}");
         println!("orgs with more pages: {:?}", orgs.orgs_with_more);
         println!("dropped nodes: {}", client.dropped_nodes());
         for pr in &prs {
