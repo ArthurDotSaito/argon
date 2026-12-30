@@ -53,9 +53,23 @@ fragment PullRequestFields on PullRequest {
       submittedAt
     }
   }
+  latestOpinionatedReviews(first: 20) {
+    nodes {
+      author {
+        __typename
+        login
+      }
+      state
+      submittedAt
+      commit {
+        oid
+      }
+    }
+  }
   commits(last: 1) {
     nodes {
       commit {
+        oid
         committedDate
         statusCheckRollup {
           state

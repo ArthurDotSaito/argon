@@ -252,6 +252,8 @@ pub(crate) struct WirePr {
     pub(crate) assignees: Connection<Actor>,
     pub(crate) latest_reviews: Option<Connection<WireReview>>,
     #[serde(default, deserialize_with = "null_as_default")]
+    pub(crate) latest_opinionated_reviews: Connection<WireReview>,
+    #[serde(default, deserialize_with = "null_as_default")]
     pub(crate) commits: Connection<WireCommitNode>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub(crate) closing_issues_references: Connection<WireIssueRef>,
@@ -341,11 +343,19 @@ pub(crate) enum WireIssueStateReason {
     Unknown,
 }
 
+const BOT_TYPENAME: &str = "Bot";
+
 #[derive(Deserialize)]
 pub(crate) struct Actor {
     pub(crate) login: String,
     #[serde(rename = "__typename", default)]
     pub(crate) typename: Option<String>,
+}
+
+impl Actor {
+    pub(crate) fn is_bot(&self) -> bool {
+        self.typename.as_deref() == Some(BOT_TYPENAME)
+    }
 }
 
 #[derive(Deserialize)]
@@ -384,6 +394,12 @@ pub(crate) struct WireReview {
     pub(crate) author: Option<Actor>,
     pub(crate) state: WireReviewState,
     pub(crate) submitted_at: Option<DateTime<Utc>>,
+    pub(crate) commit: Option<WireOid>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct WireOid {
+    pub(crate) oid: String,
 }
 
 #[derive(Deserialize)]
@@ -394,6 +410,7 @@ pub(crate) struct WireCommitNode {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WireCommit {
+    pub(crate) oid: Option<String>,
     pub(crate) committed_date: DateTime<Utc>,
     pub(crate) status_check_rollup: Option<WireRollup>,
 }

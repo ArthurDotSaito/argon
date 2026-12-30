@@ -1,11 +1,11 @@
 use argon_core::{
-    ChecksState, Involvement, Issue, IssueLabel, IssueRef, IssueState, IssueStateReason,
+    Approval, ChecksState, Involvement, Issue, IssueLabel, IssueRef, IssueState, IssueStateReason,
     LatestReview, LinkedPr, Mergeable, PrId, PrState, PullRequest, ReviewDecision, ReviewState,
     SubIssues,
 };
 
 use crate::wire::{
-    WireIssue, WireIssueState, WireIssueStateReason, WireLinkedPr, WireMergeable, WirePr,
+    Actor, WireIssue, WireIssueState, WireIssueStateReason, WireLinkedPr, WireMergeable, WirePr,
     WirePrState, WireReview, WireReviewDecision, WireReviewRequest, WireReviewState, WireReviewer,
     WireRollupState,
 };
@@ -30,6 +30,7 @@ pub(crate) fn into_pull_request(wire: WirePr, host: &str) -> PullRequest {
     let head_committed_at = head_commit
         .as_ref()
         .map_or(wire.updated_at, |commit| commit.committed_date);
+    let head_oid = head_commit.as_ref().and_then(|commit| commit.oid.clone());
     let checks = head_commit
         .and_then(|commit| commit.status_check_rollup)
         .and_then(|rollup| checks_state(rollup.state));
@@ -71,6 +72,12 @@ pub(crate) fn into_pull_request(wire: WirePr, host: &str) -> PullRequest {
             .unwrap_or_default()
             .into_iter()
             .filter_map(latest_review)
+            .collect(),
+        approvals: wire
+            .latest_opinionated_reviews
+            .into_items()
+            .into_iter()
+            .filter_map(|review| approval(review, head_oid.as_deref()))
             .collect(),
         head_committed_at,
         created_at: wire.created_at,
@@ -193,6 +200,23 @@ fn latest_review(review: WireReview) -> Option<LatestReview> {
     Some(LatestReview {
         author: login_or_ghost(review.author.map(|actor| actor.login)),
         state: review_state(review.state),
+        submitted_at: review.submitted_at?,
+    })
+}
+
+fn approval(review: WireReview, head: Option<&str>) -> Option<Approval> {
+    if review_state(review.state) != ReviewState::Approved {
+        return None;
+    }
+    let is_bot = review.author.as_ref().is_some_and(Actor::is_bot);
+    Some(Approval {
+        author: login_or_ghost(review.author.map(|actor| actor.login)),
+        is_bot,
+        outdated: head.is_some_and(|head| {
+            review
+                .commit
+                .is_none_or(|commit| commit.oid.as_str() != head)
+        }),
         submitted_at: review.submitted_at?,
     })
 }
@@ -501,6 +525,50 @@ pub(crate) mod tests {
         assert_eq!(pr.review_decision, Some(ReviewDecision::Approved));
         assert_eq!(pr.mergeable, Mergeable::Mergeable);
         assert_eq!(pr.latest_reviews[0].state, ReviewState::Approved);
+        assert_eq!(
+            pr.approvals,
+            vec![Approval {
+                author: "mcouto".into(),
+                is_bot: false,
+                outdated: false,
+                submitted_at: at("2026-11-01T17:45:30Z"),
+            }]
+        );
+    }
+
+    #[test]
+    fn approvals_survive_a_new_review_request_and_flag_bots_and_old_commits() {
+        let prs = fixture_prs();
+        let pr = by_number(&prs, 412);
+        assert!(
+            pr.latest_reviews
+                .iter()
+                .all(|review| review.state != ReviewState::Approved)
+        );
+        assert_eq!(
+            pr.approvals,
+            vec![
+                Approval {
+                    author: "lfarias".into(),
+                    is_bot: false,
+                    outdated: true,
+                    submitted_at: at("2026-10-29T08:00:00Z"),
+                },
+                Approval {
+                    author: "revisor".into(),
+                    is_bot: true,
+                    outdated: false,
+                    submitted_at: at("2026-10-31T21:00:00Z"),
+                },
+                Approval {
+                    author: "ghost".into(),
+                    is_bot: false,
+                    outdated: true,
+                    submitted_at: at("2026-10-28T08:00:00Z"),
+                },
+            ]
+        );
+        assert!(by_number(&prs, 398).approvals.is_empty());
     }
 
     #[test]

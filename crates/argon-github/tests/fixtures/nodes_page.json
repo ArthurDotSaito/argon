@@ -53,10 +53,45 @@
               }
             ]
           },
+          "latestOpinionatedReviews": {
+            "nodes": [
+              {
+                "author": { "__typename": "User", "login": "dnogueira" },
+                "state": "CHANGES_REQUESTED",
+                "submittedAt": "2026-10-30T17:22:45Z",
+                "commit": { "oid": "head412" }
+              },
+              {
+                "author": { "__typename": "User", "login": "lfarias" },
+                "state": "APPROVED",
+                "submittedAt": "2026-10-29T08:00:00Z",
+                "commit": { "oid": "old412" }
+              },
+              {
+                "author": { "__typename": "Bot", "login": "revisor" },
+                "state": "APPROVED",
+                "submittedAt": "2026-10-31T21:00:00Z",
+                "commit": { "oid": "head412" }
+              },
+              {
+                "author": { "__typename": "User", "login": "pmoura" },
+                "state": "DISMISSED",
+                "submittedAt": "2026-10-31T21:00:00Z",
+                "commit": { "oid": "head412" }
+              },
+              {
+                "author": null,
+                "state": "APPROVED",
+                "submittedAt": "2026-10-28T08:00:00Z",
+                "commit": null
+              }
+            ]
+          },
           "commits": {
             "nodes": [
               {
                 "commit": {
+                  "oid": "head412",
                   "committedDate": "2026-10-31T20:11:09Z",
                   "statusCheckRollup": { "state": "FAILURE" }
                 }
@@ -129,10 +164,21 @@
               }
             ]
           },
+          "latestOpinionatedReviews": {
+            "nodes": [
+              {
+                "author": { "__typename": "User", "login": "mcouto" },
+                "state": "APPROVED",
+                "submittedAt": "2026-11-01T17:45:30Z",
+                "commit": { "oid": "head77" }
+              }
+            ]
+          },
           "commits": {
             "nodes": [
               {
                 "commit": {
+                  "oid": "head77",
                   "committedDate": "2026-11-01T16:00:00Z",
                   "statusCheckRollup": { "state": "SUCCESS" }
                 }

@@ -42,9 +42,9 @@ pub use follow_up::{
 };
 pub use mention::{is_mention_candidate, mentions_login};
 pub use model::{
-    ChecksState, DEFAULT_HOST, FollowUp, Involvement, Issue, IssueLabel, IssueRef, IssueState,
-    IssueStateReason, LatestReview, LinkedPr, Mergeable, PrId, PrKey, PrState, PullRequest,
-    RepoKey, ReviewDecision, ReviewState, SessionKind, Side, SubIssues, SubjectKind,
+    Approval, ChecksState, DEFAULT_HOST, FollowUp, Involvement, Issue, IssueLabel, IssueRef,
+    IssueState, IssueStateReason, LatestReview, LinkedPr, Mergeable, PrId, PrKey, PrState,
+    PullRequest, RepoKey, ReviewDecision, ReviewState, SessionKind, Side, SubIssues, SubjectKind,
 };
 pub use paths::Paths;
 pub use plan_output::parse_plan;

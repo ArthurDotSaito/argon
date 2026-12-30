@@ -1,6 +1,6 @@
 use argon_core::fixtures;
 use argon_core::{
-    ChecksState, DEFAULT_HOST, FollowUp, Involvement, Issue, IssueLabel, IssueState,
+    Approval, ChecksState, DEFAULT_HOST, FollowUp, Involvement, Issue, IssueLabel, IssueState,
     IssueStateReason, LatestReview, LinkedPr, Mergeable, Paths, PrId, PrState, PullRequest,
     ReviewDecision, ReviewState, SubIssues,
 };
@@ -155,7 +155,7 @@ fn fake_pr(index: u64, now: DateTime<Utc>, rng: &mut Rng) -> PullRequest {
         .map(|_| rng.pick(&LOGINS).to_string())
         .filter(|login| login != author)
         .collect();
-    let latest_reviews = reviewers
+    let latest_reviews: Vec<LatestReview> = reviewers
         .iter()
         .take(usize::try_from(rng.below(3)).unwrap_or(0))
         .map(|login| LatestReview {
@@ -166,6 +166,16 @@ fn fake_pr(index: u64, now: DateTime<Utc>, rng: &mut Rng) -> PullRequest {
                 ReviewState::ChangesRequested
             },
             submitted_at: updated_at - Duration::minutes(5),
+        })
+        .collect();
+    let approvals = latest_reviews
+        .iter()
+        .filter(|review| review.state == ReviewState::Approved)
+        .map(|review| Approval {
+            author: review.author.clone(),
+            is_bot: review.author == LOGINS[0],
+            outdated: index.is_multiple_of(3),
+            submitted_at: review.submitted_at,
         })
         .collect();
     let involvement = Involvement {
@@ -212,6 +222,7 @@ fn fake_pr(index: u64, now: DateTime<Utc>, rng: &mut Rng) -> PullRequest {
         },
         requested_reviewers: reviewers,
         latest_reviews,
+        approvals,
         head_committed_at: updated_at - Duration::minutes(30),
         created_at,
         updated_at,

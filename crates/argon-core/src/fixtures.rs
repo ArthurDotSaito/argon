@@ -38,6 +38,7 @@ pub fn pr() -> PullRequest {
         requested_reviewers: Vec::new(),
         assignees: Vec::new(),
         latest_reviews: Vec::new(),
+        approvals: Vec::new(),
         head_committed_at: days_ago(2),
         created_at: days_ago(5),
         updated_at: days_ago(1),

@@ -170,6 +170,14 @@ pub struct IssueRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub author: String,
+    pub is_bot: bool,
+    pub outdated: bool,
+    pub submitted_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LatestReview {
     pub author: String,
     pub state: ReviewState,
@@ -205,6 +213,8 @@ pub struct PullRequest {
     pub requested_reviewers: Vec<String>,
     pub assignees: Vec<String>,
     pub latest_reviews: Vec<LatestReview>,
+    #[serde(default)]
+    pub approvals: Vec<Approval>,
     pub head_committed_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -222,6 +232,12 @@ impl PullRequest {
             host: self.host.clone(),
             id: self.id.clone(),
         }
+    }
+
+    pub fn approval_by(&self, login: &str) -> Option<&Approval> {
+        self.approvals
+            .iter()
+            .find(|approval| approval.author.eq_ignore_ascii_case(login))
     }
 }
 

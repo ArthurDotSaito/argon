@@ -17,8 +17,6 @@ use crate::detail_wire::{
 };
 use crate::wire::Actor;
 
-const BOT_TYPENAME: &str = "Bot";
-
 pub(crate) fn into_pr_detail(wire: WireDetail, host: &str) -> PrDetail {
     let pr = into_pull_request(wire.pr, host);
     let reviewers = reviewer_statuses(&pr);
@@ -164,9 +162,7 @@ fn actor_login(actor: Option<Actor>) -> String {
 }
 
 fn actor_is_bot(actor: &Option<Actor>) -> bool {
-    actor
-        .as_ref()
-        .is_some_and(|actor| actor.typename.as_deref() == Some(BOT_TYPENAME))
+    actor.as_ref().is_some_and(Actor::is_bot)
 }
 
 fn git_author_login(author: &Option<WireGitActor>) -> Option<String> {
