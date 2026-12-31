@@ -6,8 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName as ComponentIconName, Sizable as _,
-    StyledExt as _, h_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex,
 };
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement as _,
@@ -391,8 +390,8 @@ fn verdict_avatar(
 ) -> Stateful<Div> {
     let theme = cx.theme();
     let (color, icon) = match verdict.kind {
-        VerdictKind::Approved => (theme.success, Icon::new(IconName::Check)),
-        VerdictKind::ChangesRequested => (theme.danger, Icon::new(ComponentIconName::Close)),
+        VerdictKind::Approved => (theme.success, IconName::Check),
+        VerdictKind::ChangesRequested => (theme.danger, IconName::X),
     };
     let badge = if verdict.outdated {
         theme.muted_foreground
@@ -414,7 +413,7 @@ fn verdict_avatar(
                 .rounded_full()
                 .bg(badge)
                 .text_color(theme.background)
-                .child(icon.size(px(VERDICT_BADGE_ICON))),
+                .child(Icon::new(icon).size(px(VERDICT_BADGE_ICON))),
         )
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .when_some(on_reviewer.cloned(), |this, on_reviewer| {

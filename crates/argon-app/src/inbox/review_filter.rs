@@ -69,7 +69,15 @@ pub fn summarize<'a>(prs: impl Iterator<Item = (&'a PullRequest, &'a str)>) -> R
         }
         summary.changes_requested += usize::from(pr.has_verdict(VerdictKind::ChangesRequested));
         summary.approved += usize::from(pr.has_verdict(VerdictKind::Approved));
+        let mut counted: Vec<&str> = Vec::new();
         for verdict in &pr.verdicts {
+            if counted
+                .iter()
+                .any(|login| login.eq_ignore_ascii_case(&verdict.author))
+            {
+                continue;
+            }
+            counted.push(&verdict.author);
             let is_me = verdict.author.eq_ignore_ascii_case(me);
             match summary
                 .reviewers
@@ -198,12 +206,12 @@ mod tests {
                 ("caio", Approved),
                 ("Me", Approved),
             ]),
-            with_verdicts(&[("ana", Approved)]),
+            with_verdicts(&[("ana", Approved), ("Ana", ChangesRequested)]),
             with_verdicts(&[("Me", ChangesRequested)]),
         ];
         let summary = summarize(prs.iter().map(|pr| (pr, ME)));
         assert_eq!((summary.unreviewed, summary.reviewed), (2, 4));
-        assert_eq!((summary.changes_requested, summary.approved), (4, 4));
+        assert_eq!((summary.changes_requested, summary.approved), (5, 4));
         let reviewers: Vec<_> = summary
             .reviewers
             .iter()
