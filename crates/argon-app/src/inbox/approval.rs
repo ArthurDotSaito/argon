@@ -1,4 +1,4 @@
-use argon_core::PullRequest;
+use argon_core::{PullRequest, VerdictKind};
 
 use super::InboxView;
 use super::filter::{self, KindFilter};
@@ -23,9 +23,11 @@ impl ApprovalFilter {
         };
         match self {
             Self::All => true,
-            Self::Approved => !pr.approvals.is_empty(),
-            Self::NotApproved => pr.approvals.is_empty(),
-            Self::By(login) => pr.approval_by(login).is_some(),
+            Self::Approved => pr.has_verdict(VerdictKind::Approved),
+            Self::NotApproved => !pr.has_verdict(VerdictKind::Approved),
+            Self::By(login) => pr
+                .verdict_by(login)
+                .is_some_and(|verdict| verdict.kind == VerdictKind::Approved),
         }
     }
 }
@@ -52,12 +54,16 @@ pub struct ApprovalSummary {
 pub fn summarize<'a>(prs: impl Iterator<Item = (&'a PullRequest, &'a str)>) -> ApprovalSummary {
     let mut summary = ApprovalSummary::default();
     for (pr, me) in prs {
-        if pr.approvals.is_empty() {
+        if !pr.has_verdict(VerdictKind::Approved) {
             summary.not_approved += 1;
             continue;
         }
         summary.approved += 1;
-        for approval in &pr.approvals {
+        for approval in pr
+            .verdicts
+            .iter()
+            .filter(|verdict| verdict.kind == VerdictKind::Approved)
+        {
             let is_me = approval.author.eq_ignore_ascii_case(me);
             match summary
                 .approvers
@@ -88,18 +94,19 @@ pub fn summarize<'a>(prs: impl Iterator<Item = (&'a PullRequest, &'a str)>) -> A
 
 #[cfg(test)]
 mod tests {
-    use argon_core::Approval;
+    use argon_core::Verdict;
     use argon_core::fixtures::{ME, days_ago, issue, pr};
 
     use super::*;
 
     fn approved_by(logins: &[&str]) -> PullRequest {
         PullRequest {
-            approvals: logins
+            verdicts: logins
                 .iter()
-                .map(|login| Approval {
+                .map(|login| Verdict {
                     author: login.to_string(),
                     is_bot: *login == "robot",
+                    kind: VerdictKind::Approved,
                     outdated: false,
                     submitted_at: days_ago(1),
                 })

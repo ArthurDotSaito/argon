@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use argon_core::{PullRequest, ViewSet, classify, is_follow_up_candidate, reason};
+use argon_core::{PullRequest, VerdictKind, ViewSet, classify, is_follow_up_candidate, reason};
 use argon_github::{GithubClient, discover_accounts, token_for};
 use chrono::Utc;
 
@@ -50,7 +50,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
         prs.extend(orgs.fetched.items);
         print_summary(&prs, &viewer.login);
-        let approved = prs.iter().filter(|pr| !pr.approvals.is_empty()).count();
+        let approved = prs
+            .iter()
+            .filter(|pr| pr.has_verdict(VerdictKind::Approved))
+            .count();
         println!("approved: {approved}");
         println!("orgs with more pages: {:?}", orgs.orgs_with_more);
         println!("dropped nodes: {}", client.dropped_nodes());

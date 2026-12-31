@@ -1,4 +1,4 @@
-use argon_core::{Approval, DateBucket, IssueLabel, Reason};
+use argon_core::{DateBucket, IssueLabel, Reason, Verdict};
 use chrono::{DateTime, Utc};
 
 use super::InboxView;
@@ -154,7 +154,7 @@ pub fn approver_name(login: &str, is_me: bool, is_bot: bool) -> String {
     }
 }
 
-pub fn approval_hint(approval: &Approval, is_me: bool, now: DateTime<Utc>) -> String {
+pub fn approval_hint(approval: &Verdict, is_me: bool, now: DateTime<Utc>) -> String {
     let name = approver_name(&approval.author, is_me, approval.is_bot);
     let when = ago(now, approval.submitted_at);
     let outdated = if approval.outdated {
@@ -312,9 +312,10 @@ mod tests {
     #[test]
     fn approval_hint_flags_approvals_of_an_older_commit() {
         let now = argon_core::fixtures::now();
-        let approval = |outdated| Approval {
+        let approval = |outdated| Verdict {
             author: "ana".into(),
             is_bot: false,
+            kind: argon_core::VerdictKind::Approved,
             outdated,
             submitted_at: now - chrono::Duration::minutes(5),
         };

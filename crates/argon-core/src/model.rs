@@ -169,10 +169,19 @@ pub struct IssueRef {
     pub number: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VerdictKind {
+    #[default]
+    Approved,
+    ChangesRequested,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Approval {
+pub struct Verdict {
     pub author: String,
     pub is_bot: bool,
+    #[serde(default)]
+    pub kind: VerdictKind,
     pub outdated: bool,
     pub submitted_at: DateTime<Utc>,
 }
@@ -213,8 +222,8 @@ pub struct PullRequest {
     pub requested_reviewers: Vec<String>,
     pub assignees: Vec<String>,
     pub latest_reviews: Vec<LatestReview>,
-    #[serde(default)]
-    pub approvals: Vec<Approval>,
+    #[serde(default, alias = "approvals")]
+    pub verdicts: Vec<Verdict>,
     pub head_committed_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -234,10 +243,20 @@ impl PullRequest {
         }
     }
 
-    pub fn approval_by(&self, login: &str) -> Option<&Approval> {
-        self.approvals
+    pub fn verdict_by(&self, login: &str) -> Option<&Verdict> {
+        self.verdicts
             .iter()
-            .find(|approval| approval.author.eq_ignore_ascii_case(login))
+            .find(|verdict| verdict.author.eq_ignore_ascii_case(login))
+    }
+
+    pub fn verdicts_by_others<'a>(&'a self, me: &'a str) -> impl Iterator<Item = &'a Verdict> {
+        self.verdicts
+            .iter()
+            .filter(move |verdict| !verdict.author.eq_ignore_ascii_case(me))
+    }
+
+    pub fn has_verdict(&self, kind: VerdictKind) -> bool {
+        self.verdicts.iter().any(|verdict| verdict.kind == kind)
     }
 }
 
@@ -306,6 +325,114 @@ mod tests {
         let parsed: PullRequest = serde_json::from_value(value).unwrap();
 
         assert_eq!(parsed.follow_up, None);
+    }
+
+    fn verdict(author: &str, kind: VerdictKind) -> Verdict {
+        Verdict {
+            author: author.into(),
+            is_bot: false,
+            kind,
+            outdated: false,
+            submitted_at: fixtures::days_ago(1),
+        }
+    }
+
+    fn pr_with_verdicts(verdicts: &[(&str, VerdictKind)]) -> PullRequest {
+        PullRequest {
+            verdicts: verdicts
+                .iter()
+                .map(|(author, kind)| verdict(author, *kind))
+                .collect(),
+            ..fixtures::pr()
+        }
+    }
+
+    #[test]
+    fn pull_request_json_with_legacy_approvals_deserializes_as_approved_verdicts() {
+        let mut value = serde_json::to_value(fixtures::pr()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("verdicts");
+        object.insert(
+            "approvals".into(),
+            serde_json::json!([{
+                "author": "ana",
+                "is_bot": false,
+                "outdated": true,
+                "submitted_at": fixtures::days_ago(1)
+            }]),
+        );
+
+        let parsed: PullRequest = serde_json::from_value(value).unwrap();
+
+        assert_eq!(
+            parsed.verdicts,
+            vec![Verdict {
+                outdated: true,
+                ..verdict("ana", VerdictKind::Approved)
+            }]
+        );
+    }
+
+    #[test]
+    fn verdict_by_matches_the_author_ignoring_case() {
+        let pr = pr_with_verdicts(&[
+            ("Ana", VerdictKind::Approved),
+            ("bia", VerdictKind::ChangesRequested),
+        ]);
+        let cases = [
+            ("Ana", Some("Ana")),
+            ("ANA", Some("Ana")),
+            ("Bia", Some("bia")),
+            ("caio", None),
+        ];
+        for (login, expected) in cases {
+            let found = pr.verdict_by(login).map(|found| found.author.as_str());
+            assert_eq!(found, expected, "{login}");
+        }
+    }
+
+    #[test]
+    fn verdicts_by_others_excludes_me_ignoring_case() {
+        let pr = pr_with_verdicts(&[
+            ("Ana", VerdictKind::Approved),
+            ("bia", VerdictKind::ChangesRequested),
+        ]);
+        let cases: [(&str, &[&str]); 3] = [
+            ("ana", &["bia"]),
+            ("BIA", &["Ana"]),
+            ("caio", &["Ana", "bia"]),
+        ];
+        for (me, expected) in cases {
+            let others: Vec<&str> = pr
+                .verdicts_by_others(me)
+                .map(|found| found.author.as_str())
+                .collect();
+            assert_eq!(others, expected, "{me}");
+        }
+    }
+
+    #[test]
+    fn has_verdict_looks_for_the_kind() {
+        use VerdictKind::{Approved, ChangesRequested};
+        let cases = [
+            (vec![], false, false),
+            (vec![("ana", Approved)], true, false),
+            (vec![("ana", ChangesRequested)], false, true),
+            (
+                vec![("ana", Approved), ("bia", ChangesRequested)],
+                true,
+                true,
+            ),
+        ];
+        for (verdicts, approved, changes_requested) in cases {
+            let pr = pr_with_verdicts(&verdicts);
+            assert_eq!(pr.has_verdict(Approved), approved, "{verdicts:?}");
+            assert_eq!(
+                pr.has_verdict(ChangesRequested),
+                changes_requested,
+                "{verdicts:?}"
+            );
+        }
     }
 
     #[test]

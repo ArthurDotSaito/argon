@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use argon_core::{Approval, Issue, IssueLabel, PullRequest};
+use argon_core::{Issue, IssueLabel, PullRequest, Verdict, VerdictKind};
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -329,8 +329,9 @@ fn no_value(cx: &App) -> Div {
 fn reviewer_logins(pr: &PullRequest) -> Vec<&str> {
     let mut logins: Vec<&str> = Vec::new();
     let candidates = pr
-        .approvals
+        .verdicts
         .iter()
+        .filter(|verdict| verdict.kind == VerdictKind::Approved)
         .map(|approval| approval.author.as_str())
         .chain(pr.requested_reviewers.iter().map(String::as_str))
         .chain(
@@ -358,7 +359,9 @@ fn reviewers(
     let mut stack = cell(Column::People, layout)?.h_full();
     let mut overlap = 0.;
     for (ix, login) in reviewer_logins(pr).into_iter().enumerate() {
-        let approval = pr.approval_by(login);
+        let approval = pr
+            .verdict_by(login)
+            .filter(|verdict| verdict.kind == VerdictKind::Approved);
         let face = match approval {
             Some(approval) => {
                 let is_me = viewer.is_some_and(|me| me.eq_ignore_ascii_case(login));
@@ -379,7 +382,7 @@ fn reviewers(
 
 fn approver_avatar(
     ix: usize,
-    approval: &Approval,
+    approval: &Verdict,
     hint: String,
     on_approver: Option<&OnApprover>,
     cx: &App,
@@ -536,9 +539,10 @@ mod tests {
         let pr = PullRequest {
             requested_reviewers: vec!["bia".into(), "caio".into(), "ana".into()],
             latest_reviews: vec![review("duda"), review("Ana")],
-            approvals: vec![Approval {
+            verdicts: vec![Verdict {
                 author: "Ana".into(),
                 is_bot: false,
+                kind: VerdictKind::Approved,
                 outdated: true,
                 submitted_at: days_ago(2),
             }],
