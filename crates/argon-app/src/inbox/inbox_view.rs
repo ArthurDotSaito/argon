@@ -20,14 +20,14 @@ use gpui_kit::{
     Window, canvas, div, list, px,
 };
 
-use super::approval::ApprovalFilter;
 use super::browse::IssueScope;
 use super::columns::{self, Column, ColumnLayout, ColumnWidths};
 use super::columns_store::{self, ColumnsSaver};
 use super::filter::{self, KindFilter};
 use super::labels;
 use super::model::InboxModel;
-use super::row::{self, OnApprover};
+use super::review_filter::ReviewFilter;
+use super::row::{self, OnReviewer};
 use super::sections::InboxRow;
 use crate::actions::{
     ArchiveSelected, ClearFilter, FocusFilter, OpenSelected, SelectNext, SelectPrevious, ToggleRead,
@@ -42,9 +42,9 @@ const LIST_OVERDRAW: f32 = 260.;
 const LIST_WIDTH_TOLERANCE: f32 = 0.5;
 const FILTER_WIDTH: f32 = 320.;
 const KIND_SEGMENT_HEIGHT: f32 = 24.;
-const APPROVAL_MENU_WIDTH: f32 = 220.;
-const APPROVAL_MENU_MAX_HEIGHT: f32 = 420.;
-const APPROVER_AVATAR: f32 = 18.;
+const REVIEW_MENU_WIDTH: f32 = 220.;
+const REVIEW_MENU_MAX_HEIGHT: f32 = 420.;
+const REVIEWER_AVATAR: f32 = 18.;
 const KIND_OPTIONS: [(KindFilter, &str, Option<AppIconName>); 3] = [
     (KindFilter::All, labels::KIND_ALL, None),
     (
@@ -379,10 +379,10 @@ impl InboxPane {
             )
         });
         let scope_menu = can_browse.then(|| self.scope_menu(scope, model.closed_window_days(), cx));
-        let approval_menu = model
-            .approval_filter()
+        let review_menu = model
+            .review_filter()
             .cloned()
-            .map(|filter| self.approval_menu(filter, cx));
+            .map(|filter| self.review_menu(filter, cx));
         let refresh = browsing.then(|| self.refresh_button(cx));
         let theme = cx.theme();
         let count = match model.browse_list() {
@@ -429,7 +429,7 @@ impl InboxPane {
             .children(refresh)
             .children(org_chip)
             .children(kind_segment)
-            .children(approval_menu)
+            .children(review_menu)
             .child(div().flex_1())
             .child(
                 div().w(px(FILTER_WIDTH)).child(
@@ -532,24 +532,24 @@ impl InboxPane {
             })
     }
 
-    fn approval_menu(&self, current: ApprovalFilter, cx: &Context<Self>) -> Div {
+    fn review_menu(&self, current: ReviewFilter, cx: &Context<Self>) -> Div {
         let pane = cx.weak_entity();
         let model = self.model.read(cx);
-        let is_me = matches!(&current, ApprovalFilter::By(login) if model.is_viewer(login));
-        let active = current != ApprovalFilter::All;
+        let is_me = matches!(&current, ReviewFilter::By(login) if model.is_viewer(login));
+        let active = current != ReviewFilter::All;
         let theme = cx.theme();
         let clear = active.then(|| {
-            Button::new("inbox-approval-clear")
+            Button::new("inbox-review-clear")
                 .icon(IconName::Close)
                 .xsmall()
                 .ghost()
-                .tooltip(labels::APPROVAL_CLEAR)
+                .tooltip(labels::REVIEW_CLEAR)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.set_approval_filter(ApprovalFilter::All, window, cx);
+                    this.set_review_filter(ReviewFilter::All, window, cx);
                 }))
         });
-        let label = labels::approval_menu_label(&current, is_me);
-        let menu = Button::new("inbox-approval-menu")
+        let label = labels::review_menu_label(&current, is_me);
+        let menu = Button::new("inbox-review-menu")
             .label(label)
             .child(Icon::new(IconName::ChevronDown).xsmall())
             .xsmall()
@@ -562,41 +562,52 @@ impl InboxPane {
             .dropdown_menu(move |menu, _, cx| {
                 let Some(summary) = pane
                     .upgrade()
-                    .map(|pane| pane.read(cx).model.read(cx).approval_summary())
+                    .map(|pane| pane.read(cx).model.read(cx).review_summary())
                 else {
                     return menu;
                 };
-                let item = |filter: ApprovalFilter, title: String, count: Option<usize>| {
-                    approval_item(&pane, filter, &current, title, count)
+                let item = |filter: ReviewFilter, title: &str, count: Option<usize>| {
+                    review_item(&pane, filter, &current, title.to_string(), count)
                 };
                 let menu = menu
-                    .min_w(px(APPROVAL_MENU_WIDTH))
-                    .max_h(px(APPROVAL_MENU_MAX_HEIGHT))
+                    .min_w(px(REVIEW_MENU_WIDTH))
+                    .max_h(px(REVIEW_MENU_MAX_HEIGHT))
                     .scrollable(true)
                     .check_side(Side::Right)
-                    .item(item(ApprovalFilter::All, labels::APPROVAL_ALL.into(), None))
+                    .item(item(ReviewFilter::All, labels::REVIEW_ALL, None))
                     .item(item(
-                        ApprovalFilter::Approved,
-                        labels::APPROVED.into(),
-                        Some(summary.approved),
+                        ReviewFilter::Unreviewed,
+                        labels::UNREVIEWED,
+                        Some(summary.unreviewed),
                     ))
                     .item(item(
-                        ApprovalFilter::NotApproved,
-                        labels::NOT_APPROVED.into(),
-                        Some(summary.not_approved),
+                        ReviewFilter::Reviewed,
+                        labels::REVIEWED,
+                        Some(summary.reviewed),
+                    ))
+                    .separator()
+                    .item(item(
+                        ReviewFilter::ChangesRequested,
+                        labels::CHANGES_REQUESTED,
+                        Some(summary.changes_requested),
+                    ))
+                    .item(item(
+                        ReviewFilter::Approved,
+                        labels::APPROVED,
+                        Some(summary.approved),
                     ));
-                if summary.approvers.is_empty() {
+                if summary.reviewers.is_empty() {
                     return menu;
                 }
-                summary.approvers.into_iter().fold(
-                    menu.separator().label(labels::APPROVED_BY),
-                    |menu, approver| {
+                summary.reviewers.into_iter().fold(
+                    menu.separator().label(labels::REVIEWED_BY),
+                    |menu, reviewer| {
                         let name =
-                            labels::approver_name(&approver.login, approver.is_me, approver.is_bot);
+                            labels::reviewer_name(&reviewer.login, reviewer.is_me, reviewer.is_bot);
                         menu.item(item(
-                            ApprovalFilter::By(approver.login),
-                            name,
-                            Some(approver.count),
+                            ReviewFilter::By(reviewer.login),
+                            &name,
+                            Some(reviewer.count),
                         ))
                     },
                 )
@@ -613,22 +624,22 @@ impl InboxPane {
             .children(clear)
     }
 
-    fn set_approval_filter(
+    fn set_review_filter(
         &mut self,
-        filter: ApprovalFilter,
+        filter: ReviewFilter,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.pending_click = None;
         self.model
-            .update(cx, |model, cx| model.set_approval_filter(filter, cx));
+            .update(cx, |model, cx| model.set_review_filter(filter, cx));
         self.focus_handle.focus(window, cx);
     }
 
-    fn on_approver_click(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_reviewer_click(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_click = None;
         self.model
-            .update(cx, |model, cx| model.toggle_approver(login, cx));
+            .update(cx, |model, cx| model.toggle_reviewer(login, cx));
         self.focus_handle.focus(window, cx);
     }
 
@@ -737,10 +748,10 @@ fn render_list_row(
             };
             let pane = pane.clone();
             let selected = model.is_selected(position);
-            let on_approver: OnApprover = Rc::new({
+            let on_reviewer: OnReviewer = Rc::new({
                 let pane = pane.clone();
                 move |login, window, cx| {
-                    _ = pane.update(cx, |pane, cx| pane.on_approver_click(login, window, cx));
+                    _ = pane.update(cx, |pane, cx| pane.on_reviewer_click(login, window, cx));
                 }
             });
             row::item_row(
@@ -749,7 +760,7 @@ fn render_list_row(
                 selected,
                 layout,
                 Utc::now(),
-                &on_approver,
+                &on_reviewer,
                 cx,
             )
             .on_click(move |event: &ClickEvent, window, cx| {
@@ -817,16 +828,16 @@ fn scope_item(
     })
 }
 
-fn approval_item(
+fn review_item(
     pane: &WeakEntity<InboxPane>,
-    target: ApprovalFilter,
-    current: &ApprovalFilter,
+    target: ReviewFilter,
+    current: &ReviewFilter,
     title: String,
     count: Option<usize>,
 ) -> PopupMenuItem {
     let checked = target == *current;
-    let approver = match &target {
-        ApprovalFilter::By(login) => Some(login.clone()),
+    let reviewer = match &target {
+        ReviewFilter::By(login) => Some(login.clone()),
         _ => None,
     };
     let pane = pane.clone();
@@ -836,9 +847,9 @@ fn approval_item(
             .gap_2()
             .items_center()
             .children(
-                approver
+                reviewer
                     .as_deref()
-                    .map(|login| avatar(login, APPROVER_AVATAR)),
+                    .map(|login| avatar(login, REVIEWER_AVATAR)),
             )
             .child(div().flex_1().min_w_0().truncate().child(title.clone()))
             .children(count.map(|count| {
@@ -851,7 +862,7 @@ fn approval_item(
     .checked(checked)
     .on_click(move |_, window, cx| {
         _ = pane.update(cx, |this, cx| {
-            this.set_approval_filter(target.clone(), window, cx)
+            this.set_review_filter(target.clone(), window, cx)
         });
     })
 }

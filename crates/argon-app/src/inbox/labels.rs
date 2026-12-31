@@ -1,10 +1,10 @@
-use argon_core::{Approval, DateBucket, IssueLabel, Reason};
+use argon_core::{DateBucket, IssueLabel, Reason, Verdict, VerdictKind};
 use chrono::{DateTime, Utc};
 
 use super::InboxView;
-use super::approval::ApprovalFilter;
 use super::browse::IssueScope;
 use super::filter::KindFilter;
+use super::review_filter::ReviewFilter;
 use crate::ui::{self, Tone, ago};
 
 pub const PANEL_TITLE: &str = "Visões";
@@ -30,12 +30,14 @@ pub const EMPTY_MIXED_VIEW: &str = "Nada nesta visão.";
 pub const EMPTY_FILTER: &str = "Nada corresponde ao filtro.";
 pub const EMPTY_BROWSE: &str = "Nenhuma issue aberta encontrada.";
 pub const KIND_ALL: &str = "Tudo";
-pub const APPROVAL: &str = "Aprovação";
-pub const APPROVAL_ALL: &str = "Todas";
+pub const REVIEWS: &str = "Reviews";
+pub const REVIEW_ALL: &str = "Todas";
+pub const UNREVIEWED: &str = "Sem review de outros";
+pub const REVIEWED: &str = "Com review de outros";
+pub const CHANGES_REQUESTED: &str = "Mudanças pedidas";
 pub const APPROVED: &str = "Aprovadas";
-pub const NOT_APPROVED: &str = "Sem aprovação";
-pub const APPROVED_BY: &str = "Aprovadas por";
-pub const APPROVAL_CLEAR: &str = "Remover filtro de aprovação";
+pub const REVIEWED_BY: &str = "Revisadas por";
+pub const REVIEW_CLEAR: &str = "Remover filtro de review";
 const YOU: &str = "você";
 pub const KIND_PRS: &str = "PRs";
 pub const KIND_ISSUES: &str = "Issues";
@@ -135,18 +137,20 @@ pub fn empty_browse(filtered: bool) -> &'static str {
     if filtered { EMPTY_FILTER } else { EMPTY_BROWSE }
 }
 
-pub fn approval_menu_label(filter: &ApprovalFilter, is_me: bool) -> String {
+pub fn review_menu_label(filter: &ReviewFilter, is_me: bool) -> String {
     match filter {
-        ApprovalFilter::All => APPROVAL.to_string(),
-        ApprovalFilter::Approved => APPROVED.to_string(),
-        ApprovalFilter::NotApproved => NOT_APPROVED.to_string(),
-        ApprovalFilter::By(login) => {
-            format!("{APPROVED_BY} {}", approver_name(login, is_me, false))
+        ReviewFilter::All => REVIEWS.to_string(),
+        ReviewFilter::Unreviewed => UNREVIEWED.to_string(),
+        ReviewFilter::Reviewed => REVIEWED.to_string(),
+        ReviewFilter::ChangesRequested => CHANGES_REQUESTED.to_string(),
+        ReviewFilter::Approved => APPROVED.to_string(),
+        ReviewFilter::By(login) => {
+            format!("{REVIEWED_BY} {}", reviewer_name(login, is_me, false))
         }
     }
 }
 
-pub fn approver_name(login: &str, is_me: bool, is_bot: bool) -> String {
+pub fn reviewer_name(login: &str, is_me: bool, is_bot: bool) -> String {
     match (is_me, is_bot) {
         (true, _) => YOU.to_string(),
         (false, true) => format!("{login} (bot)"),
@@ -154,15 +158,19 @@ pub fn approver_name(login: &str, is_me: bool, is_bot: bool) -> String {
     }
 }
 
-pub fn approval_hint(approval: &Approval, is_me: bool, now: DateTime<Utc>) -> String {
-    let name = approver_name(&approval.author, is_me, approval.is_bot);
-    let when = ago(now, approval.submitted_at);
-    let outdated = if approval.outdated {
+pub fn verdict_hint(verdict: &Verdict, is_me: bool, now: DateTime<Utc>) -> String {
+    let name = reviewer_name(&verdict.author, is_me, verdict.is_bot);
+    let action = match verdict.kind {
+        VerdictKind::Approved => "aprovou",
+        VerdictKind::ChangesRequested => "pediu mudanças",
+    };
+    let when = ago(now, verdict.submitted_at);
+    let outdated = if verdict.outdated {
         ", antes do último commit"
     } else {
         ""
     };
-    format!("{name} aprovou {when}{outdated}")
+    format!("{name} {action} {when}{outdated}")
 }
 
 pub fn scope_menu_label(scope: IssueScope) -> String {
@@ -298,34 +306,57 @@ mod tests {
     }
 
     #[test]
-    fn approval_labels_name_people_bots_and_you() {
-        let by = ApprovalFilter::By("ana".into());
-        assert_eq!(
-            approval_menu_label(&ApprovalFilter::All, false),
-            "Aprovação"
-        );
-        assert_eq!(approval_menu_label(&by, false), "Aprovadas por ana");
-        assert_eq!(approval_menu_label(&by, true), "Aprovadas por você");
-        assert_eq!(approver_name("revisor", false, true), "revisor (bot)");
+    fn review_menu_labels_name_every_filter() {
+        let by = ReviewFilter::By("ana".into());
+        let cases = [
+            (ReviewFilter::All, false, "Reviews"),
+            (ReviewFilter::Unreviewed, false, "Sem review de outros"),
+            (ReviewFilter::Reviewed, false, "Com review de outros"),
+            (ReviewFilter::ChangesRequested, false, "Mudanças pedidas"),
+            (ReviewFilter::Approved, false, "Aprovadas"),
+            (by.clone(), false, "Revisadas por ana"),
+            (by, true, "Revisadas por você"),
+        ];
+        for (filter, is_me, expected) in cases {
+            assert_eq!(review_menu_label(&filter, is_me), expected, "{filter:?}");
+        }
+        assert_eq!(reviewer_name("revisor", false, true), "revisor (bot)");
     }
 
     #[test]
-    fn approval_hint_flags_approvals_of_an_older_commit() {
+    fn verdict_hint_names_the_kind_and_flags_older_commits() {
         let now = argon_core::fixtures::now();
-        let approval = |outdated| Approval {
-            author: "ana".into(),
-            is_bot: false,
-            outdated,
-            submitted_at: now - chrono::Duration::minutes(5),
-        };
-        assert_eq!(
-            approval_hint(&approval(false), false, now),
-            "ana aprovou há 5 min"
-        );
-        assert_eq!(
-            approval_hint(&approval(true), true, now),
-            "você aprovou há 5 min, antes do último commit"
-        );
+        let cases = [
+            (VerdictKind::Approved, false, false, "ana aprovou há 5 min"),
+            (
+                VerdictKind::Approved,
+                true,
+                true,
+                "você aprovou há 5 min, antes do último commit",
+            ),
+            (
+                VerdictKind::ChangesRequested,
+                false,
+                false,
+                "ana pediu mudanças há 5 min",
+            ),
+            (
+                VerdictKind::ChangesRequested,
+                true,
+                true,
+                "você pediu mudanças há 5 min, antes do último commit",
+            ),
+        ];
+        for (kind, outdated, is_me, expected) in cases {
+            let verdict = Verdict {
+                author: "ana".into(),
+                is_bot: false,
+                kind,
+                outdated,
+                submitted_at: now - chrono::Duration::minutes(5),
+            };
+            assert_eq!(verdict_hint(&verdict, is_me, now), expected);
+        }
     }
 
     #[test]

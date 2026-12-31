@@ -1,7 +1,7 @@
 use argon_core::{
-    Approval, ChecksState, Involvement, Issue, IssueLabel, IssueRef, IssueState, IssueStateReason,
+    ChecksState, Involvement, Issue, IssueLabel, IssueRef, IssueState, IssueStateReason,
     LatestReview, LinkedPr, Mergeable, PrId, PrState, PullRequest, ReviewDecision, ReviewState,
-    SubIssues,
+    SubIssues, Verdict, VerdictKind,
 };
 
 use crate::wire::{
@@ -73,11 +73,11 @@ pub(crate) fn into_pull_request(wire: WirePr, host: &str) -> PullRequest {
             .into_iter()
             .filter_map(latest_review)
             .collect(),
-        approvals: wire
+        verdicts: wire
             .latest_opinionated_reviews
             .into_items()
             .into_iter()
-            .filter_map(|review| approval(review, head_oid.as_deref()))
+            .filter_map(|review| verdict(review, head_oid.as_deref()))
             .collect(),
         head_committed_at,
         created_at: wire.created_at,
@@ -204,14 +204,17 @@ fn latest_review(review: WireReview) -> Option<LatestReview> {
     })
 }
 
-fn approval(review: WireReview, head: Option<&str>) -> Option<Approval> {
-    if review_state(review.state) != ReviewState::Approved {
-        return None;
-    }
+fn verdict(review: WireReview, head: Option<&str>) -> Option<Verdict> {
+    let kind = match review_state(review.state) {
+        ReviewState::Approved => VerdictKind::Approved,
+        ReviewState::ChangesRequested => VerdictKind::ChangesRequested,
+        ReviewState::Commented | ReviewState::Dismissed | ReviewState::Pending => return None,
+    };
     let is_bot = review.author.as_ref().is_some_and(Actor::is_bot);
-    Some(Approval {
+    Some(Verdict {
         author: login_or_ghost(review.author.map(|actor| actor.login)),
         is_bot,
+        kind,
         outdated: head.is_some_and(|head| {
             review
                 .commit
@@ -526,10 +529,11 @@ pub(crate) mod tests {
         assert_eq!(pr.mergeable, Mergeable::Mergeable);
         assert_eq!(pr.latest_reviews[0].state, ReviewState::Approved);
         assert_eq!(
-            pr.approvals,
-            vec![Approval {
+            pr.verdicts,
+            vec![Verdict {
                 author: "mcouto".into(),
                 is_bot: false,
+                kind: VerdictKind::Approved,
                 outdated: false,
                 submitted_at: at("2026-11-01T17:45:30Z"),
             }]
@@ -537,7 +541,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn approvals_survive_a_new_review_request_and_flag_bots_and_old_commits() {
+    fn verdicts_survive_a_new_review_request_and_flag_bots_and_old_commits() {
         let prs = fixture_prs();
         let pr = by_number(&prs, 412);
         assert!(
@@ -546,29 +550,65 @@ pub(crate) mod tests {
                 .all(|review| review.state != ReviewState::Approved)
         );
         assert_eq!(
-            pr.approvals,
+            pr.verdicts,
             vec![
-                Approval {
+                Verdict {
+                    author: "dnogueira".into(),
+                    is_bot: false,
+                    kind: VerdictKind::ChangesRequested,
+                    outdated: false,
+                    submitted_at: at("2026-10-30T17:22:45Z"),
+                },
+                Verdict {
                     author: "lfarias".into(),
                     is_bot: false,
+                    kind: VerdictKind::Approved,
                     outdated: true,
                     submitted_at: at("2026-10-29T08:00:00Z"),
                 },
-                Approval {
+                Verdict {
                     author: "revisor".into(),
                     is_bot: true,
+                    kind: VerdictKind::Approved,
                     outdated: false,
                     submitted_at: at("2026-10-31T21:00:00Z"),
                 },
-                Approval {
+                Verdict {
                     author: "ghost".into(),
                     is_bot: false,
+                    kind: VerdictKind::Approved,
                     outdated: true,
                     submitted_at: at("2026-10-28T08:00:00Z"),
                 },
             ]
         );
-        assert!(by_number(&prs, 398).approvals.is_empty());
+        assert!(by_number(&prs, 398).verdicts.is_empty());
+    }
+
+    #[test]
+    fn only_approvals_and_change_requests_become_verdicts() {
+        use VerdictKind::{Approved, ChangesRequested};
+        let cases = [
+            ("APPROVED", "head", Some((Approved, false))),
+            ("APPROVED", "old", Some((Approved, true))),
+            ("CHANGES_REQUESTED", "head", Some((ChangesRequested, false))),
+            ("CHANGES_REQUESTED", "old", Some((ChangesRequested, true))),
+            ("COMMENTED", "head", None),
+            ("DISMISSED", "head", None),
+            ("PENDING", "head", None),
+            ("BRAND_NEW", "head", None),
+        ];
+        for (state, commit, expected) in cases {
+            let review: WireReview = serde_json::from_value(serde_json::json!({
+                "author": { "__typename": "User", "login": "ana" },
+                "state": state,
+                "submittedAt": "2026-10-30T17:22:45Z",
+                "commit": { "oid": commit }
+            }))
+            .unwrap();
+            let converted = verdict(review, Some("head")).map(|found| (found.kind, found.outdated));
+            assert_eq!(converted, expected, "{state} on {commit}");
+        }
     }
 
     #[test]

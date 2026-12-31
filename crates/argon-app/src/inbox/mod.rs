@@ -1,4 +1,3 @@
-mod approval;
 mod browse;
 mod columns;
 mod columns_store;
@@ -7,6 +6,7 @@ mod inbox_view;
 mod items;
 mod labels;
 mod model;
+mod review_filter;
 mod row;
 mod sections;
 mod views_panel;
