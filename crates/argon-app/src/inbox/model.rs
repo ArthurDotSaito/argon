@@ -6,7 +6,6 @@ use chrono::{DateTime, Local, Utc};
 use gpui_kit::{App, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task};
 
 use super::InboxView;
-use super::approval::{self, ApprovalFilter, ApprovalSummary};
 use super::browse::{
     BrowseKey, BrowseList, BrowsePage, IssueScope, PAGE_SIZE, SeenByHost, browse_host,
     browse_query, last_seen_by_host, load_page,
@@ -14,6 +13,7 @@ use super::browse::{
 use super::filter::{self, KindFilter};
 use super::items::{AccountEntry, InboxItem, LoadContext, OrgEntry, OrgKey, Subject, load_items};
 use super::labels;
+use super::review_filter::{self, ReviewFilter, ReviewSummary};
 use super::sections::{InboxRow, Sections};
 use crate::services::{Services, SyncEvent, flatten};
 use crate::sync_status::SyncStatus;
@@ -38,7 +38,7 @@ pub struct InboxModel {
     view: InboxView,
     org: Option<OrgKey>,
     kind: KindFilter,
-    approval: ApprovalFilter,
+    review: ReviewFilter,
     query: String,
     sections: Sections,
     selected: usize,
@@ -84,7 +84,7 @@ impl InboxModel {
             view: InboxView::Inbox,
             org: None,
             kind: KindFilter::All,
-            approval: ApprovalFilter::All,
+            review: ReviewFilter::All,
             query: String::new(),
             sections: Sections::default(),
             selected: 0,
@@ -147,8 +147,8 @@ impl InboxModel {
     pub fn is_filtered(&self) -> bool {
         self.has_query()
             || self
-                .approval_filter()
-                .is_some_and(|it| *it != ApprovalFilter::All)
+                .review_filter()
+                .is_some_and(|it| *it != ReviewFilter::All)
     }
 
     pub fn rows(&self) -> &[InboxRow] {
@@ -295,31 +295,31 @@ impl InboxModel {
         }
     }
 
-    pub fn approval_filter(&self) -> Option<&ApprovalFilter> {
-        approval::applies_to(self.view, self.kind).then_some(&self.approval)
+    pub fn review_filter(&self) -> Option<&ReviewFilter> {
+        review_filter::applies_to(self.view, self.kind).then_some(&self.review)
     }
 
-    pub fn set_approval_filter(&mut self, filter: ApprovalFilter, cx: &mut Context<Self>) {
-        if self.approval != filter {
-            self.approval = filter;
+    pub fn set_review_filter(&mut self, filter: ReviewFilter, cx: &mut Context<Self>) {
+        if self.review != filter {
+            self.review = filter;
             self.refilter(true);
             cx.notify();
         }
     }
 
-    pub fn toggle_approver(&mut self, login: &str, cx: &mut Context<Self>) {
+    pub fn toggle_reviewer(&mut self, login: &str, cx: &mut Context<Self>) {
         let selected =
-            matches!(&self.approval, ApprovalFilter::By(by) if by.eq_ignore_ascii_case(login));
+            matches!(&self.review, ReviewFilter::By(by) if by.eq_ignore_ascii_case(login));
         let filter = if selected {
-            ApprovalFilter::All
+            ReviewFilter::All
         } else {
-            ApprovalFilter::By(login.to_string())
+            ReviewFilter::By(login.to_string())
         };
-        self.set_approval_filter(filter, cx);
+        self.set_review_filter(filter, cx);
     }
 
-    pub fn approval_summary(&self) -> ApprovalSummary {
-        approval::summarize(
+    pub fn review_summary(&self) -> ReviewSummary {
+        review_filter::summarize(
             self.listed_items()
                 .filter_map(|(_, item)| Some((item.subject.as_pr()?, item.viewer.as_str()))),
         )
@@ -836,9 +836,11 @@ impl InboxModel {
     }
 
     fn synced_matches(&self) -> Vec<usize> {
-        let approval = self.approval_filter();
+        let review = self.review_filter();
         self.listed_items()
-            .filter(|(_, item)| approval.is_none_or(|filter| filter.passes(&item.subject)))
+            .filter(|(_, item)| {
+                review.is_none_or(|filter| filter.passes(&item.subject, &item.viewer))
+            })
             .filter(|(_, item)| item.matches(&self.query))
             .map(|(ix, _)| ix)
             .collect()
